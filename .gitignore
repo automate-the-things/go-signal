@@ -33,8 +33,10 @@ Thumbs.db
 # Config (secrets)
 configs/secrets*.yml
 configs/local*.yml
+.env
 *.env
 .env.*
+!.env.example
 
 # Dependencies
 vendor/

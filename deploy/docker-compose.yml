@@ -34,7 +34,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: signal
-      POSTGRES_PASSWORD: signal-dev-password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: signal
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -126,7 +126,7 @@ services:
     environment:
       # Storage + cache backends
       SIGNAL_STORAGE_BACKEND: "postgres"
-      SIGNAL_STORAGE_POSTGRES_URL: "postgres://signal:signal-dev-password@postgres:5432/signal?sslmode=disable"
+      SIGNAL_STORAGE_POSTGRES_URL: "postgres://signal:${POSTGRES_PASSWORD}@postgres:5432/signal?sslmode=disable"
       SIGNAL_CACHE_BACKEND: "redis"
       SIGNAL_CACHE_REDIS_ADDR: "redis:6379"
       # External service wiring — all use compose-network hostnames.

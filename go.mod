@@ -106,7 +106,9 @@ require (
 	software.sslmate.com/src/go-pkcs12 v0.7.3 // indirect
 )
 
-// Cross-repo dependency resolution for local development is handled by the
-// parent go.work `use` directives (single source of truth: /mnt/vm-host-1).
-// No cross-repo local-path replaces are committed here; the `require` versions
-// are what GitHub builds use once those modules are published.
+// No local-path replace directives are committed here; the `require` versions
+// are what GitHub builds use once those modules are published. To build
+// against a local checkout of a dependency, add a go.work in a parent
+// directory (`go work init . ../go-libsignal`) or run
+// `go mod edit -replace github.com/jeremyhahn/go-libsignal=../go-libsignal`
+// and do not commit the result.

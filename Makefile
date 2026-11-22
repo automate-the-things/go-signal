@@ -137,6 +137,10 @@ COVER_MIN     := 90
 DOCKER_IMAGE  := go-signal-dev
 DOCKER_TAG    := latest
 COMPOSE_FILE  := .devcontainer/docker-compose.yml
+# The stack reads POSTGRES_PASSWORD from the repository-root .env, which is
+# gitignored (see .env.example). --env-file names it explicitly because compose
+# otherwise looks for .env beside the compose file, not here.
+COMPOSE       := docker compose --env-file .env -f $(COMPOSE_FILE)
 
 # Package paths
 PKG_ACCOUNTS       := ./pkg/accounts/...
@@ -478,14 +482,15 @@ ifdef SIGNAL_SERVER_URL
 else
 	@echo "==> Starting devcontainer infrastructure..."
 	@mkdir -p $(BUILD_DIR)
-	docker compose -f .devcontainer/docker-compose.yml build signal-server signal-cli integration
+	@$(MAKE) --no-print-directory .env
+	$(COMPOSE) build signal-server signal-cli integration
 # `set -o pipefail` is what makes this target able to fail at all. A make recipe
 # runs under /bin/sh, where a pipeline exits with the status of its LAST command
 # — tee, which always succeeds — so `docker compose run` could report "dependency
 # failed to start: container devcontainer-signal-server-1 exited (1)" and this
 # target still returned 0. It did exactly that until 2026-08-14. bash is invoked
 # explicitly because /bin/sh is dash here and has no pipefail.
-	bash -o pipefail -c 'docker compose -f .devcontainer/docker-compose.yml run --rm integration 2>&1 | tee $(BUILD_DIR)/integration-test.log'
+	bash -o pipefail -c '$(COMPOSE) run --rm integration 2>&1 | tee $(BUILD_DIR)/integration-test.log'
 	@echo "==> Integration tests complete."
 endif
 
@@ -581,7 +586,8 @@ test-storage:
 # without pulling Postgres into the unit-test path.
 #
 # In the project devcontainer:
-#   TEST_POSTGRES_URL=postgres://signal:signal@postgres:5432/signal?sslmode=disable
+#   TEST_POSTGRES_URL=postgres://signal:$POSTGRES_PASSWORD@postgres:5432/signal?sslmode=disable
+# with POSTGRES_PASSWORD as set in .env.
 test-storage-postgres:
 	$(GOTEST) -tags fido2 ./pkg/storage/postgres/...
 
@@ -968,13 +974,20 @@ docker-build-signal-cli:
 	@echo "==> Building signal-cli Docker image..."
 	docker build -t signal-cli-custom:latest ./test/signal-cli/
 
-docker-compose-up:
+docker-compose-up: .env
 	@echo "==> Starting test infrastructure..."
-	docker compose -f .devcontainer/docker-compose.yml up -d --build
+	$(COMPOSE) up -d --build
 
-docker-compose-down:
+docker-compose-down: .env
 	@echo "==> Stopping test infrastructure..."
-	docker compose -f .devcontainer/docker-compose.yml down -v
+	$(COMPOSE) down -v
+
+# .env holds the local stack's POSTGRES_PASSWORD and is gitignored. When it is
+# missing, write one with a password generated on this machine; copy
+# .env.example and edit it instead to choose the value yourself.
+.env:
+	@umask 077; printf 'POSTGRES_PASSWORD=%s\n' "$$(openssl rand -hex 24)" > $@
+	@echo "==> Wrote $@ with a generated POSTGRES_PASSWORD"
 
 # ==============================================================================
 # Development
