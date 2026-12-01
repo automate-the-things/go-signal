@@ -16,6 +16,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # The merge queue (owner order: merge queues on every repository). The
+  # queue's required check CI Gate must report on the queue's merge commit.
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:                    # re-fire a whole workflow; also the
                                         # only retry when a run was never
                                         # created (ci-template v1.3)
