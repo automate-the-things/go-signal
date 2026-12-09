@@ -1,7 +1,7 @@
 # Stages: toolchain (the devcontainer, source mounted) and integration (source baked in, since a CI bind mount resolves on the host daemon).
 # The test CA comes from the named build context `tls`: docker build --build-context tls=test/tls -f .devcontainer/Dockerfile .
 
-FROM golang:1.27.3-bookworm AS toolchain
+FROM golang:1.27.4-bookworm AS toolchain
 
 # Install JRE 21 from Eclipse Temurin for signal-cli compatibility
 RUN apt-get update && apt-get install -y --no-install-recommends \

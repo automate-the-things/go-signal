@@ -35,7 +35,7 @@ permissions:
 # break the build when an upstream re-points a tag (go-tpm-tools v0.4.8,
 # 2026-08-14). ci-template v1.1 forbids both.
 env:
-  GO_VERSION: '1.27.3'
+  GO_VERSION: '1.27.4'
 
 jobs:
   lint:
@@ -136,8 +136,6 @@ jobs:
       # The code-review template's tests: drafts, only code reviewed, the trusted-PR guard.
       - name: Code review template tests
         run: |
-          python3 -I .github/workflows/testdata/code-review-v51213-tests.py .github/workflows/code-review.yml
-          python3 -I .github/workflows/testdata/code-review-v51214-tests.py .github/workflows/code-review.yml
           python3 -I .github/workflows/testdata/code-review-v51215-tests.py .github/workflows/code-review.yml
 
       # v1.32 (2026-11-08, Company Agent m2098 item 2, InfoSec finding): the

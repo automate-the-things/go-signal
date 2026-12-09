@@ -48,7 +48,7 @@ jobs:
       # runner every target starts with "make: go: No such file or directory".
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.4'
 
       # Module credentials are needed at build and run time; staged under RUNNER_TEMP, outside the build context, read from the shell environment.
       - name: Stage module-fetch credentials
