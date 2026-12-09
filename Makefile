@@ -361,6 +361,11 @@ test: ## Run unit tests with coverage
 # integration-test runs E2E integration tests inside the devcontainer.
 # When SIGNAL_SERVER_URL is set (inside the container), run go test directly.
 # Otherwise, bring up docker-compose and run tests in the integration container.
+# The file compose mounts as the gomodauth secret (see the compose file).
+GOMODAUTH_FILE := $(or $(GOMODAUTH_ENV),/dev/null)
+INTEGRATION_PROJECT := $(or $(COMPOSE_PROJECT_NAME),devcontainer)
+INTEGRATION_SERVICES := signal-server signal-cli integration
+
 integration-test: test-tls ## Run integration tests
 ifdef SIGNAL_SERVER_URL
 	@echo "==> Running integration tests against $(SIGNAL_SERVER_URL)..."
@@ -373,7 +378,14 @@ ifdef SIGNAL_SERVER_URL
 else
 	@echo "==> Starting devcontainer infrastructure..."
 	@mkdir -p $(BUILD_DIR)
-	docker compose -f .devcontainer/docker-compose.yml build signal-server signal-cli integration
+# Built with bake, not `compose build`: the gomodauth build secret is a file
+# outside the context, and buildx refuses it without an fs entitlement. This
+# grants read access to that one file only; tags match compose's names so
+# `compose run` uses these images.
+	docker buildx bake -f $(COMPOSE_FILE) --load \
+		--allow=fs.read=$(GOMODAUTH_FILE) \
+		$(foreach s,$(INTEGRATION_SERVICES),--set $(s).tags=$(INTEGRATION_PROJECT)-$(s)) \
+		$(INTEGRATION_SERVICES)
 # bash with pipefail: under /bin/sh the tee would decide the exit status.
 	bash -o pipefail -c 'docker compose -f .devcontainer/docker-compose.yml run --rm integration 2>&1 | tee $(BUILD_DIR)/integration-test.log'
 	@echo "==> Integration tests complete."
