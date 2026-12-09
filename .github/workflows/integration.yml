@@ -75,6 +75,11 @@ jobs:
         env:
           GOMODAUTH_ENV: ${{ runner.temp }}/gomodauth.env
           DOCKER_BUILDKIT: '1'
+          # The compose build reads the module-auth file from RUNNER_TEMP, outside
+          # the checkout, and bake refuses that read without the fs entitlement
+          # ("additional privileges requested: pass --allow=fs.read=..."); the
+          # grant is scoped to this step, not the Makefile (as go-objstore).
+          BUILDX_BAKE_ENTITLEMENTS_FS: "0"
         run: make integration-test
 
       - name: Remove staged credentials
