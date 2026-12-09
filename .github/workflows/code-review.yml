@@ -78,7 +78,7 @@
 # review. Each run's own review is still read through REVIEW_RESULT.
 # Supersede's busy check (folded job in progress) is unchanged: a gate-
 # only job left running costs nothing. The template's expression
-# evaluator (testdata/code-review-v51213-tests.py) evaluates failure() too.
+# evaluator (testdata/code-review-v51215-tests.py) evaluates failure() too.
 # Its tests: testdata/code-review-v5142-tests.py.
 #
 # v5.14.1 (2026-12-01, owner order: "Require merge queue" on every main
@@ -182,7 +182,7 @@
 # v5.12.14: only code is reviewed, only on a SPEC row PR; a trusted no-code PR is approved without Codex.
 # v5.12.13: drafts are not reviewed. The Codex and opencode guards and posts
 # read the live PR's draft flag, since a queued or re-run job's payload is
-# stale (testdata/code-review-v51213-tests.py).
+# stale (testdata/code-review-v51215-tests.py).
 # v5.12.12 also (Codex's P1 on go-trusted-platform #2227 at c6c70f34): A
 # CANCELLED REVIEW IS NO REVIEW. The gate rejected an earlier approval only
 # when this run's review job failed; a cancelled re-review kept
