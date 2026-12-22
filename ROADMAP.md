@@ -38,6 +38,8 @@ Blocking themes: credential strings ([#47](../../issues/47), [#77](../../issues/
 
 Nothing accepted. New work arrives as issues.
 
+- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#148](../../issues/148) — planned
+
 ## Dependencies
 
 - Up: go-qrdb v0.7.0-alpha (with `sdk/go` v0.7.0-alpha), go-libsignal v0.1.2-alpha; indirect go-quicraft v0.6.2-alpha, go-objstore v0.2.2-alpha, go-codec v1.4.0.
