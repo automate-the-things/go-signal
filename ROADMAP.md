@@ -26,7 +26,6 @@ Blocking themes: credential strings ([#47](../../issues/47), [#77](../../issues/
 
 ## Next
 
-- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#148](../../issues/148) — planned
 - [#62](../../issues/62) swiss pin bumped for Go 1.27 — open
 - [#64](../../issues/64) Integration Gate and Integration Tests green on main and posting status — open
 - [#77](../../issues/77) credentials kept out of Go strings on the gRPC Basic-auth path — open
@@ -38,6 +37,8 @@ Blocking themes: credential strings ([#47](../../issues/47), [#77](../../issues/
 ## Later
 
 Nothing accepted. New work arrives as issues.
+
+- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#148](../../issues/148) — planned
 
 ## Dependencies
 
