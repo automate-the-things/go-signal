@@ -13,6 +13,7 @@ require (
 	github.com/jeremyhahn/go-libsignal v0.3.2-alpha
 	github.com/jeremyhahn/go-qrdb v0.59.12-alpha
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.12-alpha
+	github.com/jeremyhahn/go-quicraft v1.0.8-alpha
 	github.com/prometheus/client_golang v1.25.0
 	github.com/redis/go-redis/v9 v9.18.0
 	github.com/robfig/cron/v3 v3.0.1
@@ -63,7 +64,6 @@ require (
 	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/jeremyhahn/go-codec v1.5.1-alpha // indirect
 	github.com/jeremyhahn/go-enclave v0.13.1-alpha // indirect
-	github.com/jeremyhahn/go-quicraft v1.0.8-alpha // indirect
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha // indirect
 	github.com/klauspost/compress v1.20.4 // indirect
 	github.com/kr/pretty v0.3.1 // indirect
