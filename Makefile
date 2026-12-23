@@ -361,8 +361,6 @@ test: ## Run unit tests with coverage
 # integration-test runs E2E integration tests inside the devcontainer.
 # When SIGNAL_SERVER_URL is set (inside the container), run go test directly.
 # Otherwise, bring up docker-compose and run tests in the integration container.
-# The file compose mounts as the gomodauth secret (see the compose file).
-GOMODAUTH_FILE := $(or $(GOMODAUTH_ENV),/dev/null)
 INTEGRATION_SERVICES := signal-server signal-cli integration
 
 integration-test: test-tls ## Run integration tests
@@ -380,18 +378,29 @@ else
 # Built with bake, not `compose build`: the gomodauth build secret is a file
 # outside the context, and buildx refuses it without an fs entitlement. This
 # grants read access to that one file only. The tags are the names `compose
-# run` looks up, <project>-<service>, with the project name read from the
-# configuration Compose resolves: it can come from a .env file make never
-# sees. The configuration can hold credentials, so it is never printed.
+# run` looks up, <project>-<service>. The project name and the secret's path
+# are read from the configuration Compose resolves, as either can come from a
+# .env file make never sees. Bake builds from that same configuration, on
+# stdin: given the file, it would interpolate it again, from other .env files
+# than Compose reads. The configuration can hold credentials, so it is never
+# printed. The last sed undoes Compose's escaping of a dollar sign.
 	@set -eu; \
 	config=$$(docker compose -f $(COMPOSE_FILE) config) || { \
 		echo "integration-test: docker compose cannot resolve $(COMPOSE_FILE)" >&2; exit 1; }; \
 	project=$$(printf '%s\n' "$$config" | sed -n "s/^name: *[\"']\{0,1\}\([a-z0-9][a-z0-9_-]*\)[\"']\{0,1\} *$$/\1/p"); \
 	[ -n "$$project" ] || { \
 		echo "integration-test: the resolved $(COMPOSE_FILE) has no project name" >&2; exit 1; }; \
+	secret=$$(printf '%s\n' "$$config" \
+		| sed -n -e '/^secrets:/,/^[^ ]/{' -e '/^  gomodauth:/,/^  [^ ]/s/^    file: *//p' -e '}' \
+		| sed -e "/^'.*'\$$/{" -e "s/^'//" -e "s/'\$$//" -e "s/''/'/g" -e '}' \
+			-e '/^".*"$$/{' -e 's/^"//' -e 's/"$$//' -e '}' -e 's/[$$][$$]/$$/g'); \
+	[ -n "$$secret" ] || { \
+		echo "integration-test: the resolved $(COMPOSE_FILE) has no file for the gomodauth secret" >&2; exit 1; }; \
+	[ -r "$$secret" ] && [ ! -d "$$secret" ] || { \
+		echo "integration-test: the gomodauth secret is not a readable file; check GOMODAUTH_ENV in the environment and the .env files" >&2; exit 1; }; \
 	echo "==> Building the images of Compose project $$project..."; \
-	docker buildx bake -f $(COMPOSE_FILE) --load \
-		--allow=fs.read=$(GOMODAUTH_FILE) \
+	printf '%s\n' "$$config" | docker buildx bake -f - --load \
+		--allow=fs.read="$$secret" \
 		$(foreach s,$(INTEGRATION_SERVICES),--set $(s).tags="$$project-$(s)") \
 		$(INTEGRATION_SERVICES)
 # bash with pipefail: under /bin/sh the tee would decide the exit status.
