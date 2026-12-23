@@ -363,7 +363,6 @@ test: ## Run unit tests with coverage
 # Otherwise, bring up docker-compose and run tests in the integration container.
 # The file compose mounts as the gomodauth secret (see the compose file).
 GOMODAUTH_FILE := $(or $(GOMODAUTH_ENV),/dev/null)
-INTEGRATION_PROJECT := $(or $(COMPOSE_PROJECT_NAME),devcontainer)
 INTEGRATION_SERVICES := signal-server signal-cli integration
 
 integration-test: test-tls ## Run integration tests
@@ -380,14 +379,23 @@ else
 	@mkdir -p $(BUILD_DIR)
 # Built with bake, not `compose build`: the gomodauth build secret is a file
 # outside the context, and buildx refuses it without an fs entitlement. This
-# grants read access to that one file only; tags match compose's names so
-# `compose run` uses these images.
+# grants read access to that one file only. The tags are the names `compose
+# run` looks up, <project>-<service>, with the project name read from the
+# configuration Compose resolves: it can come from a .env file make never
+# sees. The configuration can hold credentials, so it is never printed.
+	@set -eu; \
+	config=$$(docker compose -f $(COMPOSE_FILE) config) || { \
+		echo "integration-test: docker compose cannot resolve $(COMPOSE_FILE)" >&2; exit 1; }; \
+	project=$$(printf '%s\n' "$$config" | sed -n "s/^name: *[\"']\{0,1\}\([a-z0-9][a-z0-9_-]*\)[\"']\{0,1\} *$$/\1/p"); \
+	[ -n "$$project" ] || { \
+		echo "integration-test: the resolved $(COMPOSE_FILE) has no project name" >&2; exit 1; }; \
+	echo "==> Building the images of Compose project $$project..."; \
 	docker buildx bake -f $(COMPOSE_FILE) --load \
 		--allow=fs.read=$(GOMODAUTH_FILE) \
-		$(foreach s,$(INTEGRATION_SERVICES),--set $(s).tags=$(INTEGRATION_PROJECT)-$(s)) \
+		$(foreach s,$(INTEGRATION_SERVICES),--set $(s).tags="$$project-$(s)") \
 		$(INTEGRATION_SERVICES)
 # bash with pipefail: under /bin/sh the tee would decide the exit status.
-	bash -o pipefail -c 'docker compose -f .devcontainer/docker-compose.yml run --rm integration 2>&1 | tee $(BUILD_DIR)/integration-test.log'
+	bash -o pipefail -c 'docker compose -f $(COMPOSE_FILE) run --rm integration 2>&1 | tee $(BUILD_DIR)/integration-test.log'
 	@echo "==> Integration tests complete."
 endif
 
