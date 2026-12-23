@@ -83,7 +83,10 @@ func (c *Client) initCrypto() error {
 	}
 
 	// Generate a fresh identity key pair for this client instance.
-	kp, _ := ecc.GenerateKeyPair()
+	kp, err := generateKeyPair()
+	if err != nil {
+		return signalerrors.Wrap(signalerrors.ErrInternal, "generate identity key", err)
+	}
 	pubKey := identity.NewKey(kp.PublicKey())
 	identityKeyPair = identity.NewKeyPair(pubKey, kp.PrivateKey())
 
@@ -185,8 +188,12 @@ func (c *Client) ensureSession(ctx context.Context, recipientUUID string, device
 		id := uint32(dev.PreKey.KeyID)
 		preKeyID = optional.NewOptionalUint32(id)
 		pkBytes, err := base64.StdEncoding.DecodeString(dev.PreKey.PublicKey)
-		if err == nil {
-			preKeyPub, _ = ecc.DecodePoint(pkBytes, 0)
+		if err != nil {
+			return signalerrors.Wrap(signalerrors.ErrInternal, "decode one-time pre-key", err)
+		}
+		preKeyPub, err = ecc.DecodePoint(pkBytes, 0)
+		if err != nil {
+			return signalerrors.Wrap(signalerrors.ErrInternal, "decode one-time pre-key point", err)
 		}
 	}
 
