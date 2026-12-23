@@ -28,7 +28,7 @@ services:
     command: sleep infinity
     environment:
       REDIS_URL: redis://redis:6379
-      POSTGRES_URL: postgres://signal:signal@postgres:5432/signal?sslmode=disable
+      POSTGRES_URL: postgres://signal:${POSTGRES_PASSWORD}@postgres:5432/signal?sslmode=disable
     depends_on:
       redis:
         condition: service_healthy
@@ -114,7 +114,7 @@ services:
       SIGNAL_CLI_BIN: /opt/signal-cli/bin/signal-cli
       SIGNAL_CLI_DATA: /var/lib/signal-cli
       REDIS_URL: redis://redis:6379
-      POSTGRES_URL: postgres://signal:signal@postgres:5432/signal?sslmode=disable
+      POSTGRES_URL: postgres://signal:${POSTGRES_PASSWORD}@postgres:5432/signal?sslmode=disable
       # This container compiles the suite itself against a bind-mounted
       # /workspace, so it needs Gitea module resolution at RUN time, not just
       # at build time. Inherited from the caller's environment — the Actions
@@ -146,7 +146,7 @@ services:
     environment:
       POSTGRES_DB: signal
       POSTGRES_USER: signal
-      POSTGRES_PASSWORD: signal
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     # Dynamic host port — see the header.
     ports:
       - "5432"

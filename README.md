@@ -94,6 +94,14 @@ make integration-test     # Run E2E integration tests
 make coverage             # Generate coverage report (90% minimum)
 ```
 
+### Local environment
+
+The compose stacks read the Postgres password from a gitignored `.env` at the repository root. Copy [`.env.example`](.env.example) to `.env` and set `POSTGRES_PASSWORD`; `make integration-test` and `make docker-compose-up` generate one when it is missing. For `deploy/docker-compose.yml`, pass the file explicitly: `docker compose --env-file .env -f deploy/docker-compose.yml up -d`. A Postgres volume keeps the password it was first created with, so run `make docker-compose-down` (which removes the volumes) after you change it.
+
+`SIGNAL_SERVER_REV` pins the upstream Java Signal-Server commit used as the compatibility reference. Set `SIGNAL_SERVER_SRC` to a local clone to resolve it there; otherwise it refers to https://github.com/signalapp/Signal-Server.
+
+`go.mod` carries no local-path `replace` directives. To build against a local checkout of a dependency, create a `go.work` in a parent directory (`go work init . ../go-libsignal`) or run `go mod edit -replace github.com/jeremyhahn/go-libsignal=../go-libsignal`, and do not commit either.
+
 ## Configuration
 
 The server reads a single YAML config file. See [`configs/signal-server.yml`](configs/signal-server.yml) for the default template.
