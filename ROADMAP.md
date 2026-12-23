@@ -18,7 +18,7 @@ Takes every crypto and wire-format primitive from go-libsignal.
 - **account-registration** — verified sessions or recovery passwords create accounts — [#22](../../issues/22) — done
 - **authentication** — per-device Basic auth with redacted access logs — [#40](../../issues/40) — done
 - **prekey-distribution** — one-time pre-keys consumed atomically — [v0.1.1-alpha](../../tree/v0.1.1-alpha) — done
-- **messaging** — envelopes stored and delivered as protobuf — [v0.1.1-alpha](../../tree/v0.1.1-alpha) — done
+- **messaging** — envelopes delivered as protobuf over the WebSocket — [v0.1.1-alpha](../../tree/v0.1.1-alpha) — done
 - **websocket-delivery** — messages pushed in the client's wire format — [#20](../../issues/20) — done
 - **profiles** — versioned profiles with credentials and avatars — [#21](../../issues/21) — done
 - **usernames** — usernames and username links — [v0.1.1-alpha](../../tree/v0.1.1-alpha) — done
