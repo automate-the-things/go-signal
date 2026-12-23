@@ -3,7 +3,9 @@ package daostore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -358,6 +360,138 @@ func TestEngineKVStoreAdapter_RegisterEntityIndexes_CompoundIndex(t *testing.T) 
 	}
 	err := a.RegisterEntityIndexes("jobs", indexes)
 	require.NoError(t, err)
+}
+
+// -- numeric indexes --
+
+var timestampIndex = kvstore.EntityIndex{FieldName: "Timestamp", JSONFieldName: "timestamp", Numeric: true}
+
+func putTimestamp(t *testing.T, store kvstore.KVStore, id string, ts int64) {
+	t.Helper()
+	require.NoError(t, store.Put(context.Background(), "messages/"+id, fmt.Appendf(nil, `{"timestamp":%d}`, ts)))
+}
+
+func scannedKeys(t *testing.T, store kvstore.KVStore, start, end []byte) []string {
+	t.Helper()
+	entries, err := store.ScanIndex(context.Background(), "messages.Timestamp", start, end)
+	require.NoError(t, err)
+	var keys []string
+	for _, group := range entries {
+		for _, key := range group {
+			keys = append(keys, string(key))
+		}
+	}
+	return keys
+}
+
+func openEmbedded(t *testing.T, dir string) *engineKVStoreAdapter {
+	t.Helper()
+	store, err := NewEmbeddedKVStore(dir)
+	require.NoError(t, err)
+	a := store.(*engineKVStoreAdapter)
+	t.Cleanup(func() {
+		if a.stg != nil {
+			_ = a.Close()
+		}
+	})
+	return a
+}
+
+func TestEmbeddedKVStore_NumericIndexScansInNumericOrder(t *testing.T) {
+	store := openEmbedded(t, t.TempDir())
+	putTimestamp(t, store, "1", 9) // backfilled
+	require.NoError(t, store.RegisterEntityIndexes("messages", []kvstore.EntityIndex{timestampIndex}))
+	putTimestamp(t, store, "2", 100)
+	putTimestamp(t, store, "3", 2000)
+	putTimestamp(t, store, "4", -5)
+
+	assert.ElementsMatch(t, []string{"messages/1", "messages/2", "messages/4"}, scannedKeys(t, store, nil, []byte("2000")))
+	assert.ElementsMatch(t, []string{"messages/2", "messages/3"}, scannedKeys(t, store, []byte("10"), nil))
+
+	keys, err := store.QueryIndex(context.Background(), "messages.Timestamp", []byte("100"))
+	require.NoError(t, err)
+	assert.Equal(t, [][]byte{[]byte("messages/2")}, keys)
+
+	// An overwrite and a delete retract the old entries.
+	putTimestamp(t, store, "2", 5000)
+	require.NoError(t, store.Delete(context.Background(), "messages/1"))
+	assert.ElementsMatch(t, []string{"messages/4"}, scannedKeys(t, store, nil, []byte("2000")))
+}
+
+func TestEmbeddedKVStore_NumericIndexReplacesStoredTextIndex(t *testing.T) {
+	dir := t.TempDir()
+	store := openEmbedded(t, dir)
+	text := timestampIndex
+	text.Numeric = false
+	require.NoError(t, store.RegisterEntityIndexes("messages", []kvstore.EntityIndex{text}))
+	putTimestamp(t, store, "1", 9)
+	putTimestamp(t, store, "2", 1000)
+	require.NoError(t, store.Close())
+	store.stg = nil
+
+	reopened := openEmbedded(t, dir)
+	require.NoError(t, reopened.RegisterEntityIndexes("messages", []kvstore.EntityIndex{timestampIndex}))
+	assert.Equal(t, []string{"messages/1"}, scannedKeys(t, reopened, nil, []byte("1000")))
+	assert.ElementsMatch(t, []string{"messages/1", "messages/2"}, scannedKeys(t, reopened, nil, nil))
+}
+
+func TestEngineKVStoreAdapter_RegisterEntityIndexes_NumericIsIdempotent(t *testing.T) {
+	a := newTestAdapter(t)
+	for range 2 {
+		require.NoError(t, a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{timestampIndex}))
+		putTimestamp(t, a, "1", 9)
+	}
+	assert.Equal(t, []string{"messages/1"}, scannedKeys(t, a, nil, nil))
+}
+
+func TestEngineKVStoreAdapter_RegisterEntityIndexes_NumericUniqueConflictRollsBack(t *testing.T) {
+	a := newTestAdapter(t)
+	putTimestamp(t, a, "1", 9)
+	putTimestamp(t, a, "2", 9)
+	unique := kvstore.EntityIndex{FieldName: "Unique", JSONFieldName: "timestamp", Unique: true, Numeric: true}
+
+	require.Error(t, a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{timestampIndex, unique}))
+	for _, name := range []string{"messages.Timestamp", "messages.Unique"} {
+		_, err := a.ScanIndex(context.Background(), name, nil, nil)
+		require.Error(t, err, "%s is still registered", name)
+	}
+
+	require.NoError(t, a.Delete(context.Background(), "messages/2"))
+	require.NoError(t, a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{timestampIndex, unique}))
+	require.Error(t, a.Put(context.Background(), "messages/2", []byte(`{"timestamp":9}`)))
+	putTimestamp(t, a, "1", 10)
+	putTimestamp(t, a, "2", 9)
+}
+
+func TestEngineKVStoreAdapter_RegisterEntityIndexes_TextFailureKeepsEarlierNumeric(t *testing.T) {
+	a := newTestAdapter(t)
+	require.NoError(t, a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{timestampIndex}))
+	putTimestamp(t, a, "1", 9)
+	putTimestamp(t, a, "2", 9)
+
+	added := kvstore.EntityIndex{FieldName: "Added", JSONFieldName: "timestamp", Numeric: true}
+	text := kvstore.EntityIndex{FieldName: "Text", JSONFieldName: "timestamp", Unique: true}
+	require.Error(t, a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{timestampIndex, added, text}))
+
+	_, err := a.ScanIndex(context.Background(), "messages.Added", nil, nil)
+	require.Error(t, err)
+	assert.Len(t, scannedKeys(t, a, nil, nil), 2)
+}
+
+func TestEngineKVStoreAdapter_RegisterEntityIndexes_NumericStorageFault(t *testing.T) {
+	stg := &countingStorage{MemoryStorage: memory.NewStorage(), ferr: errors.New("io: disk failure")}
+	t.Cleanup(func() { _ = stg.MemoryStorage.Close() })
+	a := &engineKVStoreAdapter{stg: stg, engine: engine.NewKVEngine(stg)}
+	stg.n = stg.cnt.Load()
+
+	require.Error(t, a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{timestampIndex}))
+}
+
+func TestEngineKVStoreAdapter_RegisterEntityIndexes_NumericNameTooLong(t *testing.T) {
+	a := newTestAdapter(t)
+	long := timestampIndex
+	long.FieldName = strings.Repeat("x", math.MaxUint16+1)
+	require.Error(t, a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{long}))
 }
 
 // -- engineKVStoreAdapter: QueryIndex --

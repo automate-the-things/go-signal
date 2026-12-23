@@ -3,7 +3,9 @@
 package bindings
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/dao"
@@ -141,17 +143,24 @@ func (b *ConversationBindings) GetMessages(conversationID string, limit int, bef
 	defer cancel()
 
 	query := b.messages.Find(ctx).
-		Where("ConversationID = ?", conversationID).
-		OrderBy("Timestamp", dao.SortDescending)
+		Where("ConversationID = ?", conversationID)
 
 	if beforeTimestamp > 0 {
 		query = query.Where("Timestamp < ?", beforeTimestamp)
 	}
-	if limit > 0 {
-		query = query.Limit(limit)
-	}
 
-	return query.Execute()
+	messages, err := query.Execute()
+	if err != nil {
+		return nil, err
+	}
+	// OrderBy compares values as text, so the page is sorted and cut here.
+	slices.SortStableFunc(messages, func(x, y *entities.MessageEntity) int {
+		return cmp.Compare(y.Timestamp, x.Timestamp)
+	})
+	if limit > 0 && len(messages) > limit {
+		messages = messages[:limit]
+	}
+	return messages, nil
 }
 
 // SearchMessages performs full-text search across all message bodies.

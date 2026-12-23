@@ -5,12 +5,14 @@ package bindings
 import (
 	"context"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-signal/pkg/daostore"
 	"github.com/jeremyhahn/go-signal/pkg/daostore/entities"
 )
 
@@ -207,6 +209,40 @@ func TestConversationBindings_GetMessages(t *testing.T) {
 			assert.Less(t, m.Timestamp, int64(2500))
 		}
 	})
+}
+
+// TestConversationBindings_GetMessages_EmbeddedStore pages over timestamps of
+// different digit lengths in the store the desktop application runs on.
+func TestConversationBindings_GetMessages_EmbeddedStore(t *testing.T) {
+	store, err := daostore.NewEmbeddedKVStore(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.(io.Closer).Close() })
+	f, err := daostore.NewFactory(store)
+	require.NoError(t, err)
+	b := NewConversationBindings(f)
+	for _, ts := range []int64{9, 100, 1000, 2000, 30000} {
+		seedMessage(t, b, "conv", ts, true)
+	}
+	seedMessage(t, b, "other", 50, true)
+
+	for _, tc := range []struct {
+		limit  int
+		before int64
+		want   []int64
+	}{
+		{0, 0, []int64{30000, 2000, 1000, 100, 9}},
+		{10, 2000, []int64{1000, 100, 9}},
+		{2, 30000, []int64{2000, 1000}},
+		{10, 100, []int64{9}},
+	} {
+		msgs, err := b.GetMessages("conv", tc.limit, tc.before)
+		require.NoError(t, err)
+		got := make([]int64, 0, len(msgs))
+		for _, m := range msgs {
+			got = append(got, m.Timestamp)
+		}
+		assert.Equal(t, tc.want, got, "limit %d before %d", tc.limit, tc.before)
+	}
 }
 
 // TestConversationBindings_SearchMessages tests full-text search fallback.

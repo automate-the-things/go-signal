@@ -2,8 +2,10 @@ package daostore
 
 import (
 	"context"
+	"errors"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	signalerrors "github.com/jeremyhahn/go-signal/pkg/errors"
@@ -11,8 +13,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	"github.com/jeremyhahn/go-qrdb/pkg/protocol"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	pebble "github.com/jeremyhahn/go-qrdb/pkg/storage/pebble"
+	"github.com/jeremyhahn/go-quicraft/pkg/sm"
 )
 
 // NewEmbeddedKVStore returns an in-process QRDB KVStore on PebbleDB.
@@ -91,10 +95,48 @@ func (a *engineKVStoreAdapter) Exists(_ context.Context, key string) (bool, erro
 	return a.stg.Exists([]byte(key))
 }
 
-func (a *engineKVStoreAdapter) RegisterEntityIndexes(entityType string, indexes []kvstore.EntityIndex) error {
-	engineIndexes := make([]engine.EntityIndex, len(indexes))
-	for i, idx := range indexes {
-		engineIndexes[i] = engine.EntityIndex{
+func (a *engineKVStoreAdapter) RegisterEntityIndexes(entityType string, indexes []kvstore.EntityIndex) (err error) {
+	// The numeric indexes this call added are dropped when it fails, so
+	// registration is all-or-nothing, as RegisterEntityType is.
+	var added []string
+	defer func() {
+		if err == nil {
+			return
+		}
+		for _, name := range added {
+			err = errors.Join(err, a.dropIndex(name))
+		}
+	}()
+
+	engineIndexes := make([]engine.EntityIndex, 0, len(indexes))
+	for _, idx := range indexes {
+		if idx.Numeric && !idx.IsCompound() {
+			if idx.Unique {
+				// The engine does not enforce uniqueness on a numeric index,
+				// so a text index on the same field does.
+				engineIndexes = append(engineIndexes, engine.EntityIndex{
+					FieldName:     idx.FieldName + "#unique",
+					JSONFieldName: idx.JSONFieldName,
+					Unique:        true,
+					Sparse:        idx.Sparse,
+					CaseSensitive: true,
+				})
+			}
+			name := entityType + "." + idx.FieldName
+			registered, err := a.hasIndex(name)
+			if err != nil {
+				return err
+			}
+			if registered {
+				continue
+			}
+			added = append(added, name)
+			if err := a.createNumericIndex(name, entityType, idx); err != nil {
+				return err
+			}
+			continue
+		}
+		engineIndexes = append(engineIndexes, engine.EntityIndex{
 			FieldName:      idx.FieldName,
 			JSONFieldName:  idx.JSONFieldName,
 			FieldNames:     idx.FieldNames,
@@ -102,9 +144,60 @@ func (a *engineKVStoreAdapter) RegisterEntityIndexes(entityType string, indexes 
 			Unique:         idx.Unique,
 			Sparse:         idx.Sparse,
 			CaseSensitive:  idx.CaseSensitive,
-		}
+		})
 	}
 	return a.engine.RegisterEntityType(entityType, engineIndexes)
+}
+
+// createNumericIndex builds a numerically ordered index from the stored
+// records. engine.EntityIndex has no numeric form, so the index is created by
+// the engine's index command, whose indexes every Put and Delete maintain.
+func (a *engineKVStoreAdapter) createNumericIndex(name, entityType string, idx kvstore.EntityIndex) error {
+	cmd, err := protocol.EncodeIndexCreateOpts(name, idx.JSONFieldName, protocol.IndexCreateOptions{
+		Sparse:    idx.Sparse,
+		Numeric:   true,
+		KeyPrefix: entityType + "/",
+	})
+	if err != nil {
+		return err
+	}
+	if err := a.apply(cmd); err != nil {
+		return err
+	}
+	// The command skips a record it fails to index and reports that only by
+	// refusing pages of the index.
+	_, err = a.engine.Lookup(context.Background(), index.IndexPageRequest{IndexName: name, Limit: 1})
+	return err
+}
+
+func (a *engineKVStoreAdapter) dropIndex(name string) error {
+	cmd, err := protocol.EncodeIndexDrop(name)
+	if err != nil {
+		return err
+	}
+	return a.apply(cmd)
+}
+
+func (a *engineKVStoreAdapter) hasIndex(name string) (bool, error) {
+	result, err := a.engine.Lookup(context.Background(), index.IndexListRequest{})
+	if err != nil {
+		return false, err
+	}
+	names, _ := result.([]string)
+	return slices.Contains(names, name), nil
+}
+
+// apply runs one engine command and returns its failure, whether the engine
+// reports it as an error or in the result.
+func (a *engineKVStoreAdapter) apply(cmd []byte) error {
+	results := make([]sm.Result, 1)
+	if err := a.engine.Update(context.Background(), []sm.Entry{{Cmd: cmd}}, results); err != nil {
+		return err
+	}
+	if msg, failed := protocol.DecodeAppError(results[0].Data); failed {
+		return signalerrors.New(signalerrors.ErrInternal, msg)
+	}
+	return nil
 }
 
 func (a *engineKVStoreAdapter) QueryIndex(ctx context.Context, indexName string, value []byte) ([][]byte, error) {
