@@ -1,111 +1,156 @@
 package build
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// stubDocker stands in for docker: `compose ... config` prints the project name and the gomodauth secret as Compose resolves them, from the environment first and then from the .env file beside the stub, or fails when there is no such file. STUB_SECRET=none or =nofile in that file drops the secret or its path. Every call's arguments are logged, each ended by a unit separator, and so are the configuration printed and the one bake reads.
+// stubDocker stands in for docker. It logs every call, its arguments each ended by a unit separator, and refuses one that is not the call of the same number in the file want. `compose config` prints the file config, which stands for the configuration Compose resolves; bake stores what it reads. The call whose number is in the file fail exits with 7.
 const stubDocker = `#!/bin/sh
 dir=$(dirname "$0")
-{ [ $# -eq 0 ] || printf '%s\037' "$@"; echo; } >> "$dir/calls"
-case "$*" in
-"compose "*" config")
-	[ -f "$dir/.env" ] || { echo "no configuration" >&2; exit 14; }
-	if [ -n "${GOMODAUTH_ENV+set}" ]; then
-		path=$GOMODAUTH_ENV
-		. "$dir/.env"
-	else
-		. "$dir/.env"
-		path=$GOMODAUTH_ENV
-	fi
-	path=$(printf '%s' "${path:-/dev/null}" | sed 's/[$]/$$/g')
-	case "$path" in *"#"*) path="'$(printf '%s' "$path" | sed "s/'/''/g")'" ;; esac
-	{
-		printf 'name: %s\nservices:\n  integration:\n    environment:\n      name: decoy\n      TOKEN: sentinel-credential\n' "$COMPOSE_PROJECT_NAME"
-		printf 'secrets:\n  another:\n    file: /decoy/before\n'
-		case "$STUB_SECRET" in
-		none) ;;
-		nofile) printf '  gomodauth:\n    external: true\n' ;;
-		*) printf '  gomodauth:\n    name: x_gomodauth\n    file: %s\n' "$path" ;;
-		esac
-		printf '  gomodauth2:\n    file: /decoy/after\nx-gomodauth:\n  gomodauth:\n    file: /decoy/extension\n'
-	} | tee "$dir/config"
-	;;
-"buildx bake "*)
-	cat > "$dir/baked"
-	;;
+{ printf '%s\037' "$@"; echo; } >> "$dir/calls"
+n=$(($(wc -l < "$dir/calls")))
+if [ "$(tail -n 1 "$dir/calls")" != "$(sed -n "${n}p" "$dir/want")" ]; then
+	echo "stub docker: call $n is not expected" >&2
+	exit 64
+fi
+if [ "$1" = compose ] && [ "$COMPOSE_COMPATIBILITY" != false ]; then
+	echo "stub docker: Compose would not look up <project>-<service>" >&2
+	exit 65
+fi
+[ "$n" != "$(cat "$dir/fail")" ] || exit 7
+case "$n" in
+1) cat "$dir/config" ;;
+2) cat > "$dir/baked" ;;
 esac
 `
 
-// integrationRun is what one `make integration-test` against the stub docker did.
-type integrationRun struct {
-	calls         [][]string // the arguments of each docker call
-	config, baked string     // the configuration Compose resolved, and the one bake read
-	output        string
-	err           error
-}
+// configCall and runCall are the arguments of the two docker compose calls of `make integration-test`.
+var (
+	configCall = []string{"compose", "-f", ".devcontainer/docker-compose.yml", "config", "--format", "json"}
+	runCall    = []string{"compose", "-f", ".devcontainer/docker-compose.yml", "run", "--rm", "integration"}
+)
 
-// grants returns the entitlements given to bake, the second docker call.
-func (r integrationRun) grants() []string {
-	var grants []string
-	for _, a := range r.calls[1] {
-		if strings.HasPrefix(a, "--allow") {
-			grants = append(grants, a)
-		}
+// bakeCall returns the arguments of the docker buildx call for a project and the path of its gomodauth secret.
+func bakeCall(project, secret string) []string {
+	return []string{
+		"buildx", "bake", "-f", "-", "--load",
+		"--allow=fs.read=" + secret,
+		"--set", "signal-server.tags=" + project + "-signal-server",
+		"--set", "signal-cli.tags=" + project + "-signal-cli",
+		"--set", "integration.tags=" + project + "-integration",
+		"signal-server", "signal-cli", "integration",
 	}
-	return grants
 }
 
-// runIntegrationTarget runs `make integration-test` against the stub docker, with env added to the environment.
-func runIntegrationTarget(t *testing.T, dotenv string, env ...string) integrationRun {
+// resolvedConfig is a configuration as `docker compose config --format json` writes it, with every dollar sign doubled.
+func resolvedConfig(t *testing.T, project string, secrets map[string]any) string {
 	t.Helper()
 
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(stubDocker), 0o700); err != nil { //nolint:gosec // an executable test fixture must be executable.
-		t.Fatalf("write stub: %v", err)
+	raw, err := json.Marshal(map[string]any{
+		"name":      project,
+		"services":  map[string]any{"integration": map[string]any{"environment": map[string]string{"name": "decoy", "TOKEN": "sentinel-credential"}}},
+		"secrets":   secrets,
+		"x-secrets": map[string]any{"gomodauth": map[string]string{"file": "/decoy"}},
+	})
+	if err != nil {
+		t.Fatalf("encode the configuration: %v", err)
 	}
-	if dotenv != "" {
-		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(dotenv), 0o600); err != nil {
-			t.Fatalf("write .env: %v", err)
-		}
-	}
+	return strings.ReplaceAll(string(raw), "$", "$$") + "\n"
+}
 
-	// -o test-tls: the certificates are not under test. SIGNAL_SERVER_URL selects the in-container branch of the target, and the values Compose resolves must come from the .env file or env alone.
-	cmd := exec.Command("make", "--no-print-directory", "-o", "test-tls", "integration-test", "BUILD_DIR="+dir)
+// secretAt is the secrets section with the gomodauth secret at path.
+func secretAt(path string) map[string]any {
+	return map[string]any{"another": map[string]string{"file": "/decoy"}, "gomodauth": map[string]string{"name": "p_gomodauth", "file": path}}
+}
+
+// makeIntegrationTest runs `make integration-test` with dir as the build directory and pathEnv as PATH. Of the variables the target or Compose reads, the environment has only those in env.
+func makeIntegrationTest(dir, pathEnv string, env ...string) (string, error) {
+	// -o test-tls: the certificates are not under test.
+	cmd := exec.Command("make", "--no-print-directory", "-o", "test-tls", "integration-test", "BUILD_DIR="+dir) //nolint:gosec // dir is a test's own TempDir.
 	cmd.Dir = repoRoot
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if !slices.Contains([]string{"PATH", "SIGNAL_SERVER_URL", "COMPOSE_PROJECT_NAME", "GOMODAUTH_ENV", "STUB_SECRET"}, name) {
-			cmd.Env = append(cmd.Env, kv)
+		// SIGNAL_SERVER_URL selects the in-container branch of the target, and an outer make hands its own flags down.
+		if slices.Contains([]string{"PATH", "SIGNAL_SERVER_URL", "GOMODAUTH_ENV", "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MAKELEVEL"}, name) ||
+			strings.HasPrefix(name, "COMPOSE_") || strings.HasPrefix(name, "BUILDX_BAKE") {
+			continue
 		}
+		cmd.Env = append(cmd.Env, kv)
 	}
-	cmd.Env = append(cmd.Env, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = append(cmd.Env, "PATH="+pathEnv)
 	cmd.Env = append(cmd.Env, env...)
 
 	out, err := cmd.CombinedOutput()
-	run := integrationRun{output: string(out), err: err}
-	read := func(name string) string {
-		raw, readErr := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // path is this test's own TempDir.
-		if readErr != nil && !os.IsNotExist(readErr) {
-			t.Fatalf("read %s: %v", name, readErr)
+	return string(out), err
+}
+
+// writeFiles writes each file to dir; the one named docker is executable.
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+
+	for name, content := range files {
+		mode := os.FileMode(0o600)
+		if name == "docker" {
+			mode = 0o700
 		}
-		return string(raw)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), mode); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
 	}
-	log := read("calls")
-	if log == "" {
-		t.Fatalf("the target never invoked docker: %v\n%s", err, out)
+}
+
+// readFile returns the content of a file in dir, empty when there is none.
+func readFile(t *testing.T, dir, name string) string {
+	t.Helper()
+
+	raw, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // dir is a test's own TempDir.
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("read %s: %v", name, err)
 	}
-	for line := range strings.Lines(log) {
-		run.calls = append(run.calls, strings.Split(strings.TrimSuffix(line, "\x1f\n"), "\x1f"))
+	return string(raw)
+}
+
+// splitArgs undoes the encoding of a call's arguments.
+func splitArgs(line string) []string {
+	return strings.Split(strings.TrimSuffix(line, "\x1f"), "\x1f")
+}
+
+// integrationRun is what one `make integration-test` against the stub docker did.
+type integrationRun struct {
+	calls  [][]string // the arguments of each docker call
+	baked  string     // the configuration bake read
+	output string
+	err    error
+}
+
+// runIntegrationTarget runs `make integration-test` against the stub docker, which prints config, expects the calls want and fails the call numbered fail, if any.
+func runIntegrationTarget(t *testing.T, config string, want [][]string, fail int, env ...string) integrationRun {
+	t.Helper()
+
+	var expected strings.Builder
+	for _, call := range want {
+		expected.WriteString(strings.Join(call, "\x1f") + "\x1f\n")
 	}
-	run.config, run.baked = read("config"), read("baked")
-	if strings.Contains(run.output, "sentinel-credential") {
-		t.Errorf("the target printed the resolved configuration:\n%s", run.output)
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"docker": stubDocker, "config": config, "want": expected.String(), "fail": strconv.Itoa(fail)})
+
+	out, err := makeIntegrationTest(dir, dir+string(os.PathListSeparator)+os.Getenv("PATH"), env...)
+	run := integrationRun{baked: readFile(t, dir, "baked"), output: out, err: err}
+	for line := range strings.Lines(readFile(t, dir, "calls")) {
+		run.calls = append(run.calls, splitArgs(strings.TrimSuffix(line, "\n")))
+	}
+	if !slices.EqualFunc(run.calls, want, slices.Equal) {
+		t.Errorf("docker is called with\n%q\nwant\n%q", run.calls, want)
+	}
+	if strings.Contains(out, "sentinel-credential") {
+		t.Errorf("the target printed the resolved configuration:\n%s", out)
 	}
 	return run
 }
@@ -118,134 +163,110 @@ func writeCredentials(t *testing.T, dirName string) string {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatalf("create the credential directory: %v", err)
 	}
-	path := filepath.Join(dir, "gomodauth.env")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatalf("write the credential file: %v", err)
-	}
-	return path
+	writeFiles(t, dir, map[string]string{"gomodauth.env": ""})
+	return filepath.Join(dir, "gomodauth.env")
 }
 
-// TestIntegrationImagesFollowTheComposeProject asserts the built tags are the ones `compose run` looks up when only Compose knows the project name.
-func TestIntegrationImagesFollowTheComposeProject(t *testing.T) {
+// TestIntegrationBuildsWhatComposeResolves asserts the exact docker calls: bake tags the images of the project Compose resolves, may read the one file Compose resolves as the gomodauth secret, and builds from the configuration Compose printed. The values in make's own environment are decoys.
+func TestIntegrationBuildsWhatComposeResolves(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct{ name, dotenv, project string }{
-		{"plain", "COMPOSE_PROJECT_NAME=from-dotenv", "from-dotenv"},
-		{"quoted by YAML", `COMPOSE_PROJECT_NAME='"123"'`, "123"},
+	decoy := writeCredentials(t, "decoy")
+	for _, tc := range []struct{ name, project, secret string }{
+		{"plain", "from-compose", writeCredentials(t, "creds")},
+		{"a numeric project name", "123", writeCredentials(t, "creds")},
+		{"no credentials", "p", "/dev/null"},
+		{"a double quote", "p", writeCredentials(t, `my "creds"`)},
+		{"a single quote", "p", writeCredentials(t, "it's")},
+		{"a backslash", "p", writeCredentials(t, `a\b\\n\"`)},
+		{"a space", "p", writeCredentials(t, " my  creds ")},
+		{"a dollar sign", "p", writeCredentials(t, "$HOME $$ ${x} $(id)")},
+		{"characters of YAML, CSV and the shell", "p", writeCredentials(t, "a: b #1, {*} `id` &;|<>")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			creds := writeCredentials(t, "creds")
-			run := runIntegrationTarget(t, tc.dotenv, "GOMODAUTH_ENV="+creds)
+			config := resolvedConfig(t, tc.project, secretAt(tc.secret))
+			run := runIntegrationTarget(t, config, [][]string{configCall, bakeCall(tc.project, tc.secret), runCall}, 0,
+				"COMPOSE_PROJECT_NAME=decoy", "GOMODAUTH_ENV="+decoy, "COMPOSE_COMPATIBILITY=true")
 			if run.err != nil {
 				t.Fatalf("make integration-test: %v\n%s", run.err, run.output)
 			}
-			if len(run.calls) != 3 {
-				t.Fatalf("want config, bake and run, got %q", run.calls)
-			}
-			for _, svc := range []string{"signal-server", "signal-cli", "integration"} {
-				if want := svc + ".tags=" + tc.project + "-" + svc; !slices.Contains(run.calls[1], want) {
-					t.Errorf("bake does not set %s: %q", want, run.calls[1])
-				}
-			}
-			if want := []string{"--allow=fs.read=" + creds}; !slices.Equal(run.grants(), want) {
-				t.Errorf("bake grants %q, want %q", run.grants(), want)
-			}
-			if !strings.HasSuffix(strings.Join(run.calls[2], " "), "run --rm integration") {
-				t.Errorf("last call is %q, want compose run", run.calls[2])
+			if run.baked != config {
+				t.Errorf("bake read\n%s\nwant the configuration Compose resolved:\n%s", run.baked, config)
 			}
 		})
 	}
 }
 
-// TestIntegrationGrantsTheSecretComposeResolves asserts bake may read the one file Compose resolves as the gomodauth secret, wherever its path is set, and builds from the configuration Compose resolved.
-func TestIntegrationGrantsTheSecretComposeResolves(t *testing.T) {
+// TestIntegrationStopsAtAFailedCall asserts that a docker call that fails fails the target, and that nothing runs after it.
+func TestIntegrationStopsAtAFailedCall(t *testing.T) {
 	t.Parallel()
 
-	plain, other := writeCredentials(t, "creds"), writeCredentials(t, "other")
-	spaced, quoted := writeCredentials(t, "my creds"), writeCredentials(t, "it's $HOME #1")
-	const project = "COMPOSE_PROJECT_NAME=p\n"
-	for _, tc := range []struct {
-		name, dotenv string
-		env          []string
-		want         string
-	}{
-		{"only in .env", project + "GOMODAUTH_ENV=" + plain, nil, plain},
-		{"in the environment", project, []string{"GOMODAUTH_ENV=" + plain}, plain},
-		{"the environment wins", project + "GOMODAUTH_ENV=" + other, []string{"GOMODAUTH_ENV=" + plain}, plain},
-		{"unset", project, nil, "/dev/null"},
-		{"a space, in .env", project + "GOMODAUTH_ENV='" + spaced + "'", nil, spaced},
-		{"a space, in the environment", project, []string{"GOMODAUTH_ENV=" + spaced}, spaced},
-		{"quoted by YAML", project, []string{"GOMODAUTH_ENV=" + quoted}, quoted},
+	calls := [][]string{configCall, bakeCall("p", "/dev/null"), runCall}
+	for i, name := range []string{"config", "bake", "run"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			run := runIntegrationTarget(t, resolvedConfig(t, "p", secretAt("/dev/null")), calls[:i+1], i+1)
+			if run.err == nil {
+				t.Errorf("make integration-test passed:\n%s", run.output)
+			}
+		})
+	}
+}
+
+// TestIntegrationRejectsAConfiguration asserts nothing is built or run, and the message names the cause, when the configuration lacks a value the build needs or has one bake cannot be given.
+func TestIntegrationRejectsAConfiguration(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, config, want string }{
+		{"not JSON", "name: p\n", "cannot read the project name"},
+		{"no project name", resolvedConfig(t, "", secretAt("/dev/null")), "cannot read the project name"},
+		{"no secret", resolvedConfig(t, "p", nil), "no file for the gomodauth secret"},
+		{"a secret without a path", resolvedConfig(t, "p", map[string]any{"gomodauth": map[string]bool{"external": true}}), "no file for the gomodauth secret"},
+		{"no such file", resolvedConfig(t, "p", secretAt(filepath.Join(t.TempDir(), "missing"))), "the gomodauth secret is not a readable file"},
+		{"a directory", resolvedConfig(t, "p", secretAt(t.TempDir())), "the gomodauth secret is not a readable file"},
+		{"a path bake reads as every file", resolvedConfig(t, "p", secretAt("*")), "the gomodauth secret is not absolute"},
+		{"a path bake reads as another", resolvedConfig(t, "p", secretAt(writeCredentials(t, "a\u0085b"))), "U+0085"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			run := runIntegrationTarget(t, tc.dotenv, tc.env...)
-			if run.err != nil {
-				t.Fatalf("make integration-test: %v\n%s", run.err, run.output)
+			run := runIntegrationTarget(t, tc.config, [][]string{configCall}, 0)
+			if run.err == nil {
+				t.Errorf("make integration-test passed:\n%s", run.output)
 			}
-			if len(run.calls) != 3 {
-				t.Fatalf("want config, bake and run, got %q", run.calls)
-			}
-			if want := []string{"--allow=fs.read=" + tc.want}; !slices.Equal(run.grants(), want) {
-				t.Errorf("bake grants %q, want %q", run.grants(), want)
-			}
-			if i := slices.Index(run.calls[1], "-f"); i < 0 || run.calls[1][i+1] != "-" || run.config == "" || run.baked != run.config {
-				t.Errorf("bake %q read\n%s\nwant the configuration Compose resolved:\n%s", run.calls[1], run.baked, run.config)
-			}
-			// `compose run` resolves the same file the same way as `compose config`.
-			if resolve, start := run.calls[0], run.calls[2]; !slices.Equal(resolve[:len(resolve)-1], start[:len(resolve)-1]) {
-				t.Errorf("compose is called with %q, then %q", resolve, start)
+			if !strings.Contains(run.output, tc.want) {
+				t.Errorf("the message does not have %q:\n%s", tc.want, run.output)
 			}
 		})
 	}
 }
 
-// TestIntegrationFailsWithoutAComposeProject asserts nothing is built or run when Compose cannot resolve the configuration, or resolves no project name.
-func TestIntegrationFailsWithoutAComposeProject(t *testing.T) {
+// TestIntegrationNeedsGo asserts the target names the missing parser, and calls no docker, when go is not on PATH.
+func TestIntegrationNeedsGo(t *testing.T) {
 	t.Parallel()
 
-	for name, dotenv := range map[string]string{"config fails": "", "no name": "COMPOSE_PROJECT_NAME="} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			run := runIntegrationTarget(t, dotenv)
-			if run.err == nil {
-				t.Errorf("make integration-test passed:\n%s", run.output)
-			}
-			if len(run.calls) != 1 {
-				t.Errorf("docker was called after the failure: %q", run.calls)
-			}
-		})
+	dir := t.TempDir()
+	// Only shell builtins: stubDocker's tools are not on this PATH, so it could not log a call.
+	writeFiles(t, dir, map[string]string{"docker": "#!/bin/sh\necho \"$@\" >> \"${0%/*}/calls\"\n"})
+	mkdir, err := exec.LookPath("mkdir")
+	if err != nil {
+		t.Fatalf("find mkdir: %v", err)
 	}
-}
+	if err := os.Symlink(mkdir, filepath.Join(dir, "mkdir")); err != nil {
+		t.Fatalf("link mkdir: %v", err)
+	}
 
-// TestIntegrationFailsWithoutTheSecretFile asserts nothing is built or run, and the message names the secret, when Compose resolves no path for it or one that is not a readable file.
-func TestIntegrationFailsWithoutTheSecretFile(t *testing.T) {
-	t.Parallel()
-
-	const project = "COMPOSE_PROJECT_NAME=p\n"
-	for name, dotenv := range map[string]string{
-		"no secret":      project + "STUB_SECRET=none",
-		"no path":        project + "STUB_SECRET=nofile",
-		"no such file":   project + "GOMODAUTH_ENV=" + filepath.Join(t.TempDir(), "missing"),
-		"is a directory": project + "GOMODAUTH_ENV=" + t.TempDir(),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			run := runIntegrationTarget(t, dotenv)
-			if run.err == nil {
-				t.Errorf("make integration-test passed:\n%s", run.output)
-			}
-			if !strings.Contains(run.output, "the gomodauth secret") {
-				t.Errorf("the message does not name the secret:\n%s", run.output)
-			}
-			if len(run.calls) != 1 {
-				t.Errorf("docker was called after the failure: %q", run.calls)
-			}
-		})
+	out, err := makeIntegrationTest(dir, dir)
+	if err == nil {
+		t.Errorf("make integration-test passed:\n%s", out)
+	}
+	if !strings.Contains(out, "integration-test: go is not on PATH") {
+		t.Errorf("the message does not name go:\n%s", out)
+	}
+	if calls := readFile(t, dir, "calls"); calls != "" {
+		t.Errorf("docker was called: %q", calls)
 	}
 }
