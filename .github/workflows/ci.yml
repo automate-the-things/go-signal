@@ -9,6 +9,8 @@
 # automerge.yml v7's merge trains are PRs and get CI from pull_request.
 
 name: CI
+# pr-closed.yml finds a closed PR's CI runs by this title.
+run-name: "${{ github.event_name == 'pull_request' && format('CI: PR #{0} into {1} at {2}', github.event.pull_request.number, github.event.pull_request.base.ref, github.event.pull_request.head.sha) || format('CI: {0} on {1}', github.event_name, github.ref_name) }}"
 
 on:
   push:
@@ -35,7 +37,7 @@ permissions:
 # break the build when an upstream re-points a tag (go-tpm-tools v0.4.8,
 # 2026-08-14). ci-template v1.1 forbids both.
 env:
-  GO_VERSION: '1.27.3'
+  GO_VERSION: '1.27.5'
 
 jobs:
   lint:
