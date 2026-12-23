@@ -62,8 +62,8 @@ func TestRegistration_MissingIdentityKey(t *testing.T) {
 		// strings, which base64-decode to empty slices.
 		"aciIdentityKey":  "",
 		"pniIdentityKey":  "",
-		"aciSignedPreKey": testSignedPreKey(1),
-		"pniSignedPreKey": testSignedPreKey(2),
+		"aciSignedPreKey": testSignedPreKey(t, 1),
+		"pniSignedPreKey": testSignedPreKey(t, 2),
 	}
 
 	creds := base64.StdEncoding.EncodeToString([]byte(uniquePhoneNumber() + ":password"))
@@ -87,8 +87,8 @@ func TestRegistration_InvalidIdentityKeyEncoding(t *testing.T) {
 		},
 		"aciIdentityKey":  "!!!not-valid-base64!!!",
 		"pniIdentityKey":  base64.StdEncoding.EncodeToString([]byte("test-pni-identity-key-32bytes!!")),
-		"aciSignedPreKey": testSignedPreKey(1),
-		"pniSignedPreKey": testSignedPreKey(2),
+		"aciSignedPreKey": testSignedPreKey(t, 1),
+		"pniSignedPreKey": testSignedPreKey(t, 2),
 	}
 
 	creds := base64.StdEncoding.EncodeToString([]byte(uniquePhoneNumber() + ":password"))

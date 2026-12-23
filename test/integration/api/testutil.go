@@ -378,16 +378,12 @@ func kemPreKeyFor(t *testing.T, keyID uint64, identityKey *ecc.ECKeyPair) map[st
 // testSignedPreKey returns a test signed pre-key entity. The signature is not
 // valid against any identity key; use signedPreKeyFor when a real signature is
 // required (e.g., in registration requests).
-func testSignedPreKey(keyID uint64) map[string]any {
-	kp, _ := ecc.GenerateKeyPair()
-	if kp == nil {
-		// Fallback to static bytes if key generation fails (should not happen).
-		return map[string]any{
-			"keyId":     keyID,
-			"publicKey": base64.StdEncoding.EncodeToString(make([]byte, 33)),
-			"signature": base64.StdEncoding.EncodeToString(make([]byte, 64)),
-		}
-	}
+func testSignedPreKey(t *testing.T, keyID uint64) map[string]any {
+	t.Helper()
+
+	kp, err := ecc.GenerateKeyPair()
+	require.NoError(t, err, "failed to generate signed pre-key pair")
+
 	pub := kp.PublicKey().Serialize()
 	return map[string]any{
 		"keyId":     keyID,
@@ -398,15 +394,12 @@ func testSignedPreKey(keyID uint64) map[string]any {
 
 // testKEMPreKey returns a test KEM pre-key entity. The signature is not valid;
 // use kemPreKeyFor when a real signature is required.
-func testKEMPreKey(keyID uint64) map[string]any {
-	kp, _ := ecc.GenerateKeyPair()
-	if kp == nil {
-		return map[string]any{
-			"keyId":     keyID,
-			"publicKey": base64.StdEncoding.EncodeToString(make([]byte, 32)),
-			"signature": base64.StdEncoding.EncodeToString(make([]byte, 64)),
-		}
-	}
+func testKEMPreKey(t *testing.T, keyID uint64) map[string]any {
+	t.Helper()
+
+	kp, err := ecc.GenerateKeyPair()
+	require.NoError(t, err, "failed to generate KEM key pair")
+
 	rawPub := kp.PublicKey().Serialize()[1:]
 	return map[string]any{
 		"keyId":     keyID,
