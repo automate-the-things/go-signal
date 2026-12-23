@@ -2,11 +2,14 @@ package daostore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	signalerrors "github.com/jeremyhahn/go-signal/pkg/errors"
 
@@ -40,8 +43,92 @@ type engineKVStoreAdapter struct {
 	engine *engine.KVEngine
 }
 
-func (a *engineKVStoreAdapter) Put(_ context.Context, key string, value []byte) error {
+// engineState is shared by every adapter over one engine. Its lock makes a
+// registration, its rollback included, and a Put that checks a unique numeric
+// index atomic. unique holds the unique numeric indexes, which the adapter
+// enforces because the engine does not.
+type engineState struct {
+	mu     sync.Mutex
+	unique map[string]uniqueNumeric
+}
+
+// uniqueNumeric is the scope and field of a unique numeric index.
+type uniqueNumeric struct {
+	prefix string
+	field  string
+}
+
+var (
+	statesMu sync.Mutex
+	states   = map[*engine.KVEngine]*engineState{}
+)
+
+func (a *engineKVStoreAdapter) state() *engineState {
+	statesMu.Lock()
+	defer statesMu.Unlock()
+	st := states[a.engine]
+	if st == nil {
+		st = &engineState{unique: map[string]uniqueNumeric{}}
+		states[a.engine] = st
+	}
+	return st
+}
+
+func (a *engineKVStoreAdapter) Put(ctx context.Context, key string, value []byte) error {
+	st := a.state()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for name, u := range st.unique {
+		if err := a.checkUniqueWrite(ctx, name, u, key, value); err != nil {
+			return err
+		}
+	}
 	return a.engine.PutWithIndexes([]byte(key), value)
+}
+
+// checkUniqueWrite refuses a write whose value of a unique numeric index's
+// field is the number another record holds. The index lookup compares
+// canonical numbers, so 9, 9.0 and 9e0 are one value.
+func (a *engineKVStoreAdapter) checkUniqueWrite(ctx context.Context, name string, u uniqueNumeric, key string, value []byte) error {
+	if !strings.HasPrefix(key, u.prefix) {
+		return nil
+	}
+	v, ok := jsonFieldText(value, u.field)
+	if !ok {
+		return nil
+	}
+	keys, err := a.QueryIndex(ctx, name, v)
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if string(k) != key {
+			return &index.UniqueViolationError{IndexName: name, FieldValue: v, ExistingKey: k, NewKey: []byte(key)}
+		}
+	}
+	return nil
+}
+
+// jsonFieldText returns the text of a top-level JSON number or string field,
+// the form the index lookup parses.
+func jsonFieldText(value []byte, field string) ([]byte, bool) {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(value, &doc) != nil {
+		return nil, false
+	}
+	raw, ok := doc[field]
+	if !ok {
+		return nil, false
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return []byte(s), true
+	}
+	var n json.Number
+	if json.Unmarshal(raw, &n) == nil {
+		return []byte(n), true
+	}
+	return nil, false
 }
 
 func (a *engineKVStoreAdapter) Get(_ context.Context, key string) ([]byte, error) {
@@ -96,7 +183,11 @@ func (a *engineKVStoreAdapter) Exists(_ context.Context, key string) (bool, erro
 }
 
 func (a *engineKVStoreAdapter) RegisterEntityIndexes(entityType string, indexes []kvstore.EntityIndex) (err error) {
-	// The numeric indexes this call added are dropped when it fails, so
+	st := a.state()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	// The numeric indexes this call built are dropped when it fails, so
 	// registration is all-or-nothing, as RegisterEntityType is.
 	var added []string
 	defer func() {
@@ -108,31 +199,38 @@ func (a *engineKVStoreAdapter) RegisterEntityIndexes(entityType string, indexes 
 		}
 	}()
 
+	unique := map[string]uniqueNumeric{}
 	engineIndexes := make([]engine.EntityIndex, 0, len(indexes))
 	for _, idx := range indexes {
 		if idx.Numeric && !idx.IsCompound() {
-			if idx.Unique {
-				// The engine does not enforce uniqueness on a numeric index,
-				// so a text index on the same field does.
-				engineIndexes = append(engineIndexes, engine.EntityIndex{
-					FieldName:     idx.FieldName + "#unique",
-					JSONFieldName: idx.JSONFieldName,
-					Unique:        true,
-					Sparse:        idx.Sparse,
-					CaseSensitive: true,
-				})
-			}
 			name := entityType + "." + idx.FieldName
-			registered, err := a.hasIndex(name)
+			exists, err := a.hasIndex(name)
 			if err != nil {
 				return err
 			}
-			if registered {
-				continue
+			numeric := false
+			if exists {
+				if numeric, err = a.numericIndex(name); err != nil {
+					return err
+				}
 			}
-			added = append(added, name)
-			if err := a.createNumericIndex(name, entityType, idx); err != nil {
-				return err
+			if !numeric {
+				added = append(added, name)
+				if exists {
+					// A text index of this name is rebuilt as numeric.
+					if err := a.dropIndex(name); err != nil {
+						return err
+					}
+				}
+				if err := a.createNumericIndex(name, entityType, idx); err != nil {
+					return err
+				}
+			}
+			if idx.Unique {
+				if err := a.checkStoredUnique(name); err != nil {
+					return err
+				}
+				unique[name] = uniqueNumeric{prefix: entityType + "/", field: idx.JSONFieldName}
 			}
 			continue
 		}
@@ -146,7 +244,11 @@ func (a *engineKVStoreAdapter) RegisterEntityIndexes(entityType string, indexes 
 			CaseSensitive:  idx.CaseSensitive,
 		})
 	}
-	return a.engine.RegisterEntityType(entityType, engineIndexes)
+	if err := a.engine.RegisterEntityType(entityType, engineIndexes); err != nil {
+		return err
+	}
+	maps.Copy(st.unique, unique)
+	return nil
 }
 
 // createNumericIndex builds a numerically ordered index from the stored
@@ -185,6 +287,34 @@ func (a *engineKVStoreAdapter) hasIndex(name string) (bool, error) {
 	}
 	names, _ := result.([]string)
 	return slices.Contains(names, name), nil
+}
+
+// numericIndex reports whether the index named name orders its values as
+// numbers. The engine lists index names only, so the ordering is read from
+// the index itself: a numeric index refuses a scan bound that is not a
+// number, which a text index accepts.
+func (a *engineKVStoreAdapter) numericIndex(name string) (bool, error) {
+	_, err := a.engine.Lookup(context.Background(), index.IndexScanRequest{IndexName: name, Start: []byte("~"), End: []byte("~")})
+	var bound *index.InvalidNumericBoundError
+	if errors.As(err, &bound) {
+		return true, nil
+	}
+	return false, err
+}
+
+// checkStoredUnique refuses a unique numeric index whose stored records hold
+// one number twice. The index groups its entries by canonical number.
+func (a *engineKVStoreAdapter) checkStoredUnique(name string) error {
+	groups, err := a.ScanIndex(context.Background(), name, nil, nil)
+	if err != nil {
+		return err
+	}
+	for value, keys := range groups {
+		if len(keys) > 1 {
+			return &index.UniqueViolationError{IndexName: name, FieldValue: []byte(value), ExistingKey: keys[0], NewKey: keys[1]}
+		}
+	}
+	return nil
 }
 
 // apply runs one engine command and returns its failure, whether the engine
@@ -281,6 +411,9 @@ func (a *engineKVStoreAdapter) Close() error {
 	if a.stg == nil {
 		return nil
 	}
+	statesMu.Lock()
+	delete(states, a.engine)
+	statesMu.Unlock()
 	return a.stg.Close()
 }
 
