@@ -1,10 +1,9 @@
 # ADR-0003: Skip payments in the port
 
-> **Status: REFERENCE** · Last verified: 2026-10-09
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Decision record, corrected to the as-built payment endpoints.
 
 - **Status**: accepted
-- **Author**: go-signal team
 
 ## Context
 
@@ -33,5 +32,4 @@ Payment processing is not ported.
 
 ## References
 
-- [../../api/rest.md](../../api/rest.md)
-- [../../api/grpc.md](../../api/grpc.md)
+- [../../payments/api.md](../../payments/api.md)

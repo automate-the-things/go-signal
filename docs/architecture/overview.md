@@ -1,13 +1,13 @@
 # Architecture Overview
 
-> **Status: REFERENCE** · Last verified: 2026-10-09
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > As-built description of how go-signal is layered, which backends it can run on, and which build tags it supports.
 
 go-signal is a Go implementation of the Signal server. It targets wire compatibility with the Java [Signal-Server](https://github.com/signalapp/Signal-Server) at the commit pinned in `SIGNAL_SERVER_REV`.
 
 ```
 Module:  github.com/jeremyhahn/go-signal
-Go:      1.27.3 (go.mod)
+Go:      the version in go.mod
 License: AGPL-3.0
 ```
 
@@ -40,11 +40,11 @@ A request is parsed and authenticated by a protocol handler, passed to a `pkg/se
 
 | Package | Protocol | Notes |
 |---|---|---|
-| `pkg/api/rest/` | REST over HTTP (TLS when `server.tlsCertFile` and `server.tlsKeyFile` are set) | Signal-compatible `/v1/...` and `/v2/...` routes, plus the web-UI `/api/v1/...` routes. See [api/rest.md](../api/rest.md). |
-| `pkg/api/grpc/` | gRPC | `org.signal.chat.*` services; one routing interceptor. See [api/grpc.md](../api/grpc.md). |
-| `pkg/api/websocket/` | WebSocket | Message delivery and provisioning sockets, mounted on the REST listener. See [api/websocket.md](../api/websocket.md). |
+| `pkg/api/rest/` | REST over HTTP (TLS when `server.tlsCertFile` and `server.tlsKeyFile` are set) | Signal-compatible routes and the embedded web UI. The web-UI `/api/v1/...` handlers are in the package but `signald` does not mount them. The routes are in the `api.md` page of each feature; see the [index](../README.md#features). |
+| `pkg/api/grpc/` | gRPC | `org.signal.chat.*` services; one routing interceptor. See [authentication](../authentication/engineering.md#grpc-parity). |
+| `pkg/api/websocket/` | WebSocket | Message delivery and provisioning sockets, mounted on the REST listener. See [websocket-delivery](../websocket-delivery/api.md). |
 
-`cmd/signald` starts the REST server always, and the gRPC server only when `server.grpcPort` is non-zero.
+`cmd/signald` starts the REST server always, and the gRPC server only when `server.grpcListen`, or its legacy form `server.grpcPort`, is set.
 
 ### Service layer
 
@@ -69,7 +69,7 @@ A request is parsed and authenticated by a protocol handler, passed to a `pkg/se
 
 `SignalService` (`signal.go`) aggregates `Accounts`, `Messages`, `Keys`, `Profiles`, `Certificates`, `Devices`, `Usernames`, `CallSignaling` and, when the backup subsystem is enabled, `Backups`.
 
-The REST `Server` holds these interfaces. It also holds a few collaborators directly, for example the captcha managers, the remote-config manager, the SVR manager, the rate-limit registry, the attachment store and the report store.
+The REST `Server` holds these interfaces. It also holds a few collaborators directly, for example the captcha managers, the remote-config manager, the SVR manager, the rate-limit registry and the attachment store.
 
 ### Domain packages
 
@@ -81,10 +81,10 @@ The REST `Server` holds these interfaces. It also holds a few collaborators dire
 | `pkg/messages/` | Message queueing, persistence, multi-recipient cache |
 | `pkg/profiles/` | Profiles |
 | `pkg/usernames/` | Usernames and username links |
-| `pkg/groups/` | Groups |
+| `pkg/groups/` | Group types, manager and store interface; not wired into `signald` |
 | `pkg/certificates/` | Sender and server certificates |
 | `pkg/calling/` | Call signaling and quality surveys |
-| `pkg/keytransparency/` | Key-transparency client |
+| `pkg/keytransparency/` | Key-transparency manager; returns stub responses, see [topology.md](topology.md#what-signald-does-for-each-service) |
 | `pkg/backups/` | Message-archive backups |
 | `pkg/verification/` | Verification sessions and code delivery |
 | `pkg/fido2/` | WebAuthn (build tag `fido2`) |
@@ -100,12 +100,25 @@ Each domain package declares the store interface it needs. `cmd/signald` selects
 
 | `storage.backend` | Implementation | Notes |
 |---|---|---|
-| `memory` (default) | `pkg/storage/memory` | Lost on restart. |
+| `memory` | `pkg/storage/memory` | Lost on restart. |
 | `file` | `store.FileKVClient` under `storage.file.dataDir` (default `data`), with the domain `store_kv.go` implementations and `pkg/storage/qrdb` stores on a `KVClient` adapter | Durable. |
 | `postgres` | `pkg/storage/postgres` | Durable. Implements the domain interfaces directly with SQL, not through `KVClient`. Runs embedded migrations at startup. |
 | `qrdb` | `pkg/storage/qrdb` over an in-process fake KV store | Not durable; startup wires no real qrdb transport. |
 
-`dynamodb` is not implemented; an unknown or `dynamodb` value falls through to `memory`. Production mode (`mode: production`) accepts only `postgres` and `file`.
+`storage.backend` is required. `dynamodb` is not implemented; an unknown or `dynamodb` value falls through to `memory`. Production mode (`mode: production`) accepts only `postgres` and `file`.
+
+This table describes `signald`. The service binaries support fewer backends, and `svr2` has no durable one: see [topology.md](topology.md#persistent-storage).
+
+### State that is always in memory
+
+These parts of `signald` do not follow `storage.backend`. They are held in the process, are lost on restart and are not shared between instances:
+
+- device-provisioning sessions;
+- verification sessions, when the registration engine runs in process, and captcha state;
+- FIDO2 credentials and sessions (build tag `fido2`);
+- rate-limit buckets, and spam, fraud and delivery-loop counters.
+
+Reports of spam are accepted but not stored, because `signald` configures no report store.
 
 ### KVClient
 
@@ -129,7 +142,7 @@ Missing and duplicate keys are reported with the typed errors `*store.KeyNotFoun
 
 ### Key prefixes
 
-KV keys start with `signal/<domain>/`. The prefixes in the code:
+KV keys start with `signal/<domain>/`. The prefixes in the code are below. `signald` does not construct the KV stores for reports, verification or FIDO2.
 
 | Prefix | Owner |
 |---|---|
@@ -143,11 +156,23 @@ KV keys start with `signal/<domain>/`. The prefixes in the code:
 
 ### Cache
 
-`pkg/cache.Client` is selected by `cache.backend`: `redis` (`pkg/cache/redis`) or the in-process default (`pkg/cache/memory`). The key layouts are in [../storage/redis-keys.md](../storage/redis-keys.md). The cache carries the message queues, multi-recipient payloads, rate-limit counters, WebSocket wake-up messages and worker leases.
+`pkg/cache.Client` is selected by `cache.backend`: `redis` (`pkg/cache/redis`) or the in-process default (`pkg/cache/memory`). The key layouts are in [../cache/engineering.md](../cache/engineering.md). The cache carries multi-recipient payloads, WebSocket wake-up messages and worker leases. See [topology.md](topology.md#cache).
 
 ## Protocol primitives
 
-Cryptography and wire-format primitives come from `github.com/jeremyhahn/go-libsignal`. go-signal does not implement them. The server is Pure Go (no cgo).
+The Signal protocol primitives (sealed sender, zero-knowledge credentials, username proofs, the Noise NKhfs handshake) come from `github.com/jeremyhahn/go-libsignal`. A few standard constructions are implemented here, such as the sticker cipher and the key-transparency Merkle tree. [../reference/README.md](../reference/README.md) lists every standard and the package that implements it. The server is pure Go (no cgo).
+
+## Observability
+
+Every binary serves `/healthz`, `/readyz` and `/metrics`; [topology.md](topology.md#listeners) lists the ports.
+
+- **`/healthz`**: liveness, as JSON with `alive` and `uptimeSeconds`. The five service binaries report 503 while they shut down; `signald` does not.
+- **`/readyz`**: readiness. Each registered check has two seconds; any failure returns 503 with the failing check in the JSON body. `signald` checks the cache, and the `registration-service` and `key-transparency` channels when they are configured. `cdsi` checks its channel to signald. The other binaries register no checks.
+- **`/metrics`**: Prometheus format with a constant `service` label. The `process_*` and `go_*` collectors carry data. The `http_server_*` and `grpc_server_*` request metrics are declared in `pkg/metrics` but no server records them yet.
+- **Audit events**: `pkg/audit` writes one structured record for each account deletion, number change, device link and registration-lock change, with the action, the outcome (`success`, `failure` or `denied`), the actor and details. The records go to the normal `signald` log; there is no separate audit sink.
+- **Tracing**: not implemented in any binary. `pkg/tracing` has W3C `traceparent` middleware and a span recorder that nothing uses.
+
+When `/readyz` on signald returns 503, read the failing entry in the body and repair that dependency.
 
 ## Build tags
 
@@ -155,7 +180,7 @@ Cryptography and wire-format primitives come from `github.com/jeremyhahn/go-libs
 |---|---|
 | `fido2` | WebAuthn: `pkg/fido2`, FIDO2 routes, the fido2 stores, `cmd/signald/start_fido2.go` |
 | `smtp` | Compiles `pkg/verification/smtp` |
-| `desktop` | The desktop client packages under `pkg/desktop` and `cmd/signal/gui_desktop.go`. See [desktop-client.md](desktop-client.md). |
+| `desktop` | The desktop client packages under `pkg/desktop` and `cmd/signal/gui_desktop.go`. See [desktop client](../desktop-client/architecture.md). |
 
 `codec_json` and `qrdb_fts` are build tags of the go-qrdb dependency; the Makefile passes them with the defaults. The Makefile enables `fido2`, `desktop`, `codec_json` and `qrdb_fts` by default (`WITH_FIDO2`, `WITH_DESKTOP`, `WITH_FTS`) and `smtp` only with `WITH_SMTP=1`.
 
@@ -185,4 +210,4 @@ test/                   integration, performance, TLS fixtures, signal-cli harne
 
 ## Configuration
 
-`signald` reads a YAML file. See [../configuration/reference.md](../configuration/reference.md) for every key and [../configuration/secrets.md](../configuration/secrets.md) for how secrets are held.
+Each binary reads a YAML file. Listen and remote addresses can also be set with `SIGNAL_*` environment variables and flags, which override the file. See [the configuration reference](../layered-bind-addresses/user.md) for every key and [secrets management](../secrets-management/engineering.md) for how secrets are held.

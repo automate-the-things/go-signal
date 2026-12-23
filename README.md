@@ -1,193 +1,237 @@
 # go-signal
 
-A Signal messaging server written in Go. Implements the Signal protocol server API with support for account registration, end-to-end encrypted messaging, pre-key distribution, profile management (including zkgroup profile-key credentials), multi-device linking with per-device authentication, encrypted contact/settings sync (storage service), and real-time WebSocket delivery.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> What go-signal is, how to build it, and a first run on one machine. The detail lives in [docs/](docs/README.md).
 
-Built as a Go port of the official [Signal-Server](https://github.com/signalapp/Signal-Server) (Java), using [go-libsignal](https://github.com/jeremyhahn/go-libsignal) for cryptographic protocol operations.
+A Signal messaging server written in Go. It implements the server side of the Signal protocol as REST, gRPC and WebSocket interfaces: phone-number verification, account registration, pre-key distribution, message delivery, profiles and linked devices. A client CLI and a Go SDK are in the same repository.
 
-## Quick Start
+It is a Go port of the official [Signal-Server](https://github.com/signalapp/Signal-Server) (Java) and uses [go-libsignal](https://github.com/jeremyhahn/go-libsignal) for the cryptographic protocol operations.
+
+Releases are alpha. Read [Production readiness](docs/deployment/production-readiness.md) before you run it for anyone but yourself.
+
+## Quick start
+
+These steps start a development server on your machine and register a test account. The server keeps everything in memory, so a restart deletes all accounts and messages.
 
 ### Prerequisites
 
-- Go 1.26+
+- Go, at the version in the `go` line of [`go.mod`](go.mod) or later
 - Make
+- curl, for the HTTP examples
 
-### Build and Run
+### 1. Build
 
 ```bash
-# Build the server and CLI
 make build
-
-# Start with the default in-memory config
-./build/bin/signald start --config configs/signal-server.yml
 ```
 
-The server starts on port 8080 (HTTP/2 REST) and 8443 (gRPC) by default. With the default config, all data is stored in memory and verification codes are logged to stdout.
+This writes the server to `build/bin/signald` and the client to `build/bin/signal`.
 
-### Docker
+### 2. Start the server
 
 ```bash
-make docker-build
-make docker-run
+./build/bin/signald start --config configs/signal-server.yml \
+  --server-http-listen 127.0.0.1:8081 \
+  --server-grpc-listen 127.0.0.1:8443 \
+  --health-listen 127.0.0.1:8099
 ```
 
-### Register an Account
+| Listener | Address | Protocol |
+|---|---|---|
+| REST and WebSocket | `127.0.0.1:8081` | plain HTTP |
+| gRPC | `127.0.0.1:8443` | gRPC |
+| Health | `127.0.0.1:8099` | plain HTTP |
+
+Without the three address flags the same ports open on every network interface. Keep the flags: `configs/signal-server.yml` is for local development only.
+
+Leave the server running and use a second terminal for the next steps. The background workers write most of the log. To hide their lines, add `| grep -v 'workers: run complete'` to the command.
+
+### 3. Register an account
 
 ```bash
-# 1. Create a verification session
-curl -X POST https://localhost:8080/v1/verification/session \
-  -H "Content-Type: application/json" \
-  -d '{"number": "+15551234567"}'
+./build/bin/signal --server http://localhost:8081 --config "$HOME/.signal-alice" \
+  register +12025550101
+```
 
-# 2. Request a verification code (check server stdout for the code)
-curl -X POST https://localhost:8080/v1/verification/session/{session_id}/code \
-  -H "Content-Type: application/json" \
-  -d '{"transport": "sms"}'
+The command creates a verification session, requests a code and prints the session ID. No SMS is sent: the config selects the `stub` transport, which writes the code to the server log, and fixes the code to `123456`.
 
-# 3. Submit the verification code
-curl -X PUT https://localhost:8080/v1/verification/session/{session_id}/code \
+Complete the registration with that session ID:
+
+```bash
+./build/bin/signal --server http://localhost:8081 --config "$HOME/.signal-alice" \
+  verify +12025550101 123456 --session SESSION_ID
+```
+
+The client generates the keys and a password, registers the account and prints its UUID and PNI. It stores the account's credentials in the `--config` directory. The account is gone when the server stops, so delete the directory afterwards.
+
+### The same flow over HTTP
+
+```bash
+# Create a session. The response carries its "id".
+curl -X POST http://localhost:8081/v1/verification/session \
+  -H "Content-Type: application/json" \
+  -d '{"number": "+12025550103"}'
+
+# Request a code. The request has no body.
+curl -X POST http://localhost:8081/v1/verification/session/SESSION_ID/code
+
+# Submit the code. The response has "verified": true.
+curl -X PUT http://localhost:8081/v1/verification/session/SESSION_ID/code \
   -H "Content-Type: application/json" \
   -d '{"code": "123456"}'
 
-# 4. Register the account
-curl -X POST https://localhost:8080/v1/registration \
+# Register. The response carries the account's "uuid" and "pni".
+curl -X POST http://localhost:8081/v1/registration \
+  -u "+12025550103:PASSWORD" \
   -H "Content-Type: application/json" \
-  -d '{
-    "sessionId": "...",
-    "accountAttributes": {
-      "fetchesMessages": true,
-      "registrationId": 12345,
-      "pniRegistrationId": 67890
-    }
-  }'
+  -d @registration.json
 ```
 
-### Send a Message
+`PASSWORD` is chosen by the client and becomes the password of the new device. `registration.json` has to come from a client library, because the keys in it are signed:
+
+| Field | Value |
+|---|---|
+| `sessionId` | the verified session ID |
+| `accountAttributes` | `fetchesMessages`, `registrationId` and `pniRegistrationId` |
+| `aciIdentityKey`, `pniIdentityKey` | public identity keys, base64 |
+| `aciSignedPreKey`, `pniSignedPreKey` | `keyId`, `publicKey` and `signature`, signed by the matching identity key |
+| `aciPqLastResortPreKey`, `pniPqLastResortPreKey` | the same three fields for a Kyber pre-key |
+
+### Messages over HTTP
+
+Message requests use Basic auth with the account UUID and the device password. The destination is the recipient's account UUID, not a phone number. `content` is base64 ciphertext that the sending client produced, and `registrationId` is the one the recipient registered; the server answers `410` when it does not match.
 
 ```bash
-curl -X PUT https://localhost:8080/v1/messages/{destination_uuid} \
-  -u "your-uuid:your-auth-token" \
+# Send. The response is {"needsSync":false}.
+curl -X PUT http://localhost:8081/v1/messages/RECIPIENT_UUID \
+  -u "SENDER_UUID:SENDER_PASSWORD" \
   -H "Content-Type: application/json" \
-  -d '{
-    "messages": [{
-      "type": 1,
-      "destinationDeviceId": 1,
-      "content": "base64-encoded-ciphertext"
-    }]
-  }'
+  -d '{"timestamp": 1798000000000, "messages": [{"type": 1, "destinationDeviceId": 1, "registrationId": 12345, "content": "BASE64_CIPHERTEXT"}]}'
+
+# Read the recipient's pending messages.
+curl -u "RECIPIENT_UUID:RECIPIENT_PASSWORD" http://localhost:8081/v1/messages
 ```
 
-## Build Variants
+The [documentation index](docs/README.md#features) links the API page of each feature.
+
+## Docker
+
+The development image contains `configs/signal-server.yml` and a generated test certificate, so it serves HTTPS on port 8081. Building it needs OpenSSL as well as Docker.
 
 ```bash
-make build          # Base server (core Signal functionality)
-make build-fido2    # + WebAuthn/FIDO2 authentication (requires libfido2-dev)
-make build-smtp     # + SMTP-based SMS verification
-make build-all      # All extensions
+make docker-build-dev     # build go-signal-dev:latest-dev
+make docker-run           # run it, publishing ports 8081 and 8443
 ```
+
+Clients verify the server against `test/tls/ca-cert.pem`, which the build generates:
+
+```bash
+curl --cacert test/tls/ca-cert.pem -X POST https://localhost:8081/v1/verification/session \
+  -H "Content-Type: application/json" \
+  -d '{"number": "+12025550101"}'
+```
+
+`make docker-build` builds the production image, `go-signal-dev:latest`. That image contains no active config and does not start until you mount one at `/etc/signal-server/config.yml`. See [Docker](docs/deployment/docker.md).
+
+## Build targets
+
+| Target | Builds |
+|---|---|
+| `make build` | `signald` and the `signal` client |
+| `make build-server` | `signald` only |
+| `make build-cli` | `signal` only |
+| `make build-all` | the web frontend (needs Node.js and npm), then `signald` and `signal` |
+| `make build-services` | `cdsi`, `svr2`, `key-transparency`, `registration-service` and `storage-service` |
+
+Optional features are Make variables, set to `1` or `0`:
+
+| Variable | Default | Feature |
+|---|---|---|
+| `WITH_FIDO2` | `1` | WebAuthn/FIDO2 authentication |
+| `WITH_DESKTOP` | `1` | desktop GUI in the `signal` client |
+| `WITH_FTS` | `1` | the `qrdb_fts` build tag |
+| `WITH_SMTP` | `0` | the SMTP verification package; the server has no setting that selects it |
+
+For example, `make build WITH_DESKTOP=0`. `make help` lists the documented targets. See [Building](docs/deployment/building.md).
 
 ## Testing
 
 ```bash
-make test                 # Run all unit tests
-make test-accounts        # Run tests for a specific package
-make integration-test     # Run E2E integration tests
-make coverage             # Generate coverage report (90% minimum)
+make test                 # unit tests
+make test-accounts        # unit tests of one package
+make integration-test     # integration tests, in Docker Compose
+make coverage             # coverage report; fails below 90%
 ```
+
+With `SIGNAL_SERVER_URL` set, `make integration-test` runs the tests directly against that server instead of starting Docker Compose. See [Testing](docs/deployment/testing.md).
 
 ## Configuration
 
-The server reads a single YAML config file. See [`configs/signal-server.yml`](configs/signal-server.yml) for the default template.
+`signald` reads one YAML file, named by `--config` (default `configs/signal-server.yml`). Listen and remote addresses can also be set by flag or by a `SIGNAL_*` environment variable, for example `--server-http-listen` or `SIGNAL_SERVER_HTTPLISTEN`. A flag wins over the environment, which wins over the file. `signald start --help` lists them.
 
-Secrets can be provided as:
-- `kms://` URIs for KMS-managed secrets
-- `${ENV_VAR}` references for environment variable injection
-- `"auto"` sentinel for development (generates random secrets at startup)
+Every other value comes from the file. Write each secret into the file itself and protect the file; references such as `${VAR}`, `kms://` and `auto` are not resolved.
 
-See [Configuration Reference](docs/configuration/reference.md) for all options.
+For a deployment, start from [`configs/signal-server-prod.yml`](configs/signal-server-prod.yml) and replace every `${...}` value in it with the real one. Do not start from the development config. See the [configuration reference](docs/layered-bind-addresses/user.md) and [secrets management](docs/secrets-management/engineering.md).
+
+## Limits
+
+- The `memory` storage backend keeps nothing across a restart. `postgres` and `file` persist data.
+- The `qrdb` storage backend is an in-process placeholder and does not connect to a database.
+- The verification transports are `stub`, which sends nothing, and `twilio`, whose codes do not complete a verification yet.
+- Without a remote key-transparency service, `signald` answers key-transparency requests with empty placeholder responses.
+- Payments are not implemented.
 
 ## Documentation
 
-### Architecture
+[docs/README.md](docs/README.md) is the index. The main entry points:
 
-| Document | Description |
-|----------|-------------|
-| [Architecture Overview](docs/architecture/overview.md) | Three-layer design, protocol compliance, build tags |
-| [Package Map](docs/architecture/package-map.md) | Every package with a one-line description |
+| Topic | Documents |
+|---|---|
+| Architecture | [Overview](docs/architecture/overview.md), [topology](docs/architecture/topology.md), [package map](docs/architecture/package-map.md) |
+| API | [Features, with an API page each](docs/README.md#features), [WebSocket](docs/websocket-delivery/api.md) |
+| Authentication | [Authentication](docs/authentication/api.md), [FIDO2/WebAuthn](docs/fido2-webauthn/api.md) |
+| Verification | [API](docs/phone-verification/api.md), [sessions and transports](docs/phone-verification/engineering.md) |
+| Messaging | [Architecture](docs/messaging/architecture.md), [API](docs/messaging/api.md) |
+| Storage | [Architecture](docs/pluggable-storage/architecture.md), [schemas](docs/pluggable-storage/engineering.md) |
+| Configuration | [Reference](docs/layered-bind-addresses/user.md), [secrets](docs/secrets-management/engineering.md) |
+| Deployment | [Building](docs/deployment/building.md), [Docker](docs/deployment/docker.md), [testing](docs/deployment/testing.md), [production readiness](docs/deployment/production-readiness.md) |
+| Contributing | [Development setup](docs/contributing/development-setup.md) |
 
-### API
+[ROADMAP.md](ROADMAP.md) lists planned work and [CHANGELOG.md](CHANGELOG.md) the released changes.
 
-| Document | Description |
-|----------|-------------|
-| [REST API Reference](docs/api/rest.md) | All HTTP endpoints with request/response examples |
-| [WebSocket Protocol](docs/api/websocket.md) | Real-time messaging, provisioning, keepalive |
-
-### Authentication
-
-| Document | Description |
-|----------|-------------|
-| [Authentication](docs/auth/authentication.md) | Basic Auth, registration modes, security properties |
-| [FIDO2/WebAuthn](docs/auth/fido2.md) | Hardware key support, ceremonies, credential management |
-
-### Verification
-
-| Document | Description |
-|----------|-------------|
-| [Verification](docs/verification/verification.md) | Phone number verification flow and transport layer |
-| [SMTP SMS Gateway](docs/verification/smtp-gateway.md) | SMS delivery via carrier email gateways |
-
-### Configuration
-
-| Document | Description |
-|----------|-------------|
-| [Configuration Reference](docs/configuration/reference.md) | All config sections, fields, and validation rules |
-| [Secrets Management](docs/configuration/secrets.md) | KMS URIs, env vars, auto-generation, custom resolvers |
-
-### Storage
-
-| Document | Description |
-|----------|-------------|
-| [Storage Overview](docs/storage/overview.md) | KVClient interface, backends, domain stores |
-
-### Messaging
-
-| Document | Description |
-|----------|-------------|
-| [Messaging Overview](docs/messaging/overview.md) | Message types, delivery pipeline, WebSocket push |
-
-### Deployment
-
-| Document | Description |
-|----------|-------------|
-| [Building](docs/deployment/building.md) | Build targets, build tags, version injection |
-| [Docker](docs/deployment/docker.md) | Container deployment, docker-compose |
-| [Testing](docs/deployment/testing.md) | Unit tests, integration tests, coverage, CI pipeline |
-
-## Project Structure
+## Project structure
 
 ```
 cmd/
-  signald/              Server daemon
-  signalctl/            CLI client
+  signald/                Server daemon
+  signal/                 Client CLI and desktop GUI
+  registration-service/   Verification session service
+  storage-service/        Encrypted manifest storage service
+  key-transparency/       Key-transparency query service
+  cdsi/                   Contact discovery service
+  svr2/                   Secure value recovery service
 
 pkg/
-  accounts/             Account lifecycle
-  api/rest/             HTTP/2 REST API
-  api/grpc/             gRPC services
-  api/websocket/        WebSocket handler
-  auth/                 Authentication
-  config/               Configuration loading
-  config/secrets/       Secret URI resolution
-  devices/              Multi-device management
-  fido2/                FIDO2/WebAuthn (build-tagged)
-  keys/                 Pre-key distribution
-  messages/             Message routing and storage
-  profiles/             Profile management
-  store/                KVClient interface
-  verification/         Phone verification
-  verification/smtp/    SMTP transport (build-tagged)
-  websocket/            WebSocket sessions
-  ...                   See package map for all packages
+  api/rest/               REST handlers
+  api/grpc/               gRPC services
+  api/websocket/          WebSocket upgrade handlers
+  service/                Interfaces the protocol handlers call
+  accounts/               Accounts
+  devices/                Device provisioning and linking
+  keys/                   Pre-keys
+  messages/               Message queue and storage
+  profiles/               Profiles
+  verification/           Verification sessions and transports
+  store/                  KVClient storage contract
+  storage/                Storage backends
+  config/                 Configuration loading
+
+sdk/go/                   Go client SDK
+frontend/                 Web UI
+configs/                  Development and production configs
 ```
+
+The [package map](docs/architecture/package-map.md) lists every package.
 
 ## License
 

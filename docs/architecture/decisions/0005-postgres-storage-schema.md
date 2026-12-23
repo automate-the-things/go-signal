@@ -1,10 +1,9 @@
 # ADR-0005: Postgres storage schema design
 
-> **Status: REFERENCE** · Last verified: 2026-10-09
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Decision record for the Postgres backend, corrected to the as-built code.
 
 - **Status**: accepted
-- **Author**: go-signal team
 
 ## Context
 
@@ -20,11 +19,11 @@ The Postgres schema follows a hybrid design:
 
 2. **Hybrid columns + JSONB.** Columns commonly used in WHERE clauses, joins, or uniqueness constraints are promoted to the top level (e.g., `account_uuid`, `e164`, `version`, `expires_at`). Opaque server blobs — complete Account structs, Group state, Message envelopes — live in JSONB. This avoids the impedance mismatch of trying to express every domain field as a relational column while keeping hot queries (by ACI, by phone number, by expiry) fast.
 
-3. **Selective FK CASCADE from accounts(aci).** The four pre-key tables and `profiles` declare `account_uuid REFERENCES accounts(aci) ON DELETE CASCADE` — those rows have no meaningful life outside their parent account, so a single `DELETE FROM accounts` cleans them up. Other tables that hold an `account_uuid` (verification sessions, provisioning sessions, the username tables, FIDO2, secure storage, spam reports, messages) intentionally omit the FK. Each has its own lifecycle reason: verification sessions exist *before* the account row during registration, spam reports outlive the reporter for moderation review, messages self-expire via the TTL sweeper, and others simply have a clean per-domain delete that's easier to reason about than implicit cascades. The cost is one extra DELETE per store in `DeleteForAccount`.
+3. **Selective FK CASCADE from accounts(aci).** The four pre-key tables and `profiles` declare `account_uuid REFERENCES accounts(aci) ON DELETE CASCADE` — those rows have no meaningful life outside their parent account, so a single `DELETE FROM accounts` cleans them up. Other tables that hold an `account_uuid` (verification sessions, provisioning sessions, the username tables, FIDO2, secure storage, spam reports, messages) intentionally omit the FK. Each has its own lifecycle reason: verification sessions exist *before* the account row during registration, spam reports outlive the reporter for moderation review, messages are deleted on acknowledgement, and others simply have a clean per-domain delete that's easier to reason about than implicit cascades. The cost is one extra DELETE per store in `DeleteForAccount`.
 
 4. **Hand-rolled migrator.** Rather than integrate `golang-migrate` or another third-party migration tool, migrations are embedded SQL files (`pkg/storage/postgres/migrations/NNNN_name.up.sql`) paired with a thin Go wrapper that uses Postgres advisory locks to serialize concurrent migrations. This keeps the import surface small and gives operators direct visibility into schema changes (readable .sql files checked into version control).
 
-5. **expires_at + background sweeper as TTL replacement.** Postgres has no native TTL like DynamoDB or Redis. Tables with time-bound data carry an `expires_at TIMESTAMPTZ` column with an optional partial index. Background jobs in `pkg/workers/jobs.go` (for example the remove-expired-messages job) periodically `DELETE FROM table WHERE expires_at < NOW()`. This is lazier than native TTL but requires zero cloud dependency and integrates cleanly with go-signal's worker framework.
+5. **expires_at + background sweeper as TTL replacement.** Postgres has no native TTL like DynamoDB or Redis. Tables with time-bound data carry an `expires_at TIMESTAMPTZ` column with an optional partial index. Background jobs in `pkg/workers/jobs.go` delete expired rows, and some stores also check the expiry on read. Not every table with the column has a job, and message rows are inserted with a NULL expiry, which the job skips. This is lazier than native TTL but requires zero cloud dependency and integrates cleanly with go-signal's worker framework.
 
 6. **ON CONFLICT + UNIQUE + advisory locks for conditional writes.** DynamoDB's conditional expressions are replaced by:
    - UNIQUE constraints and primary keys for natural uniqueness.
@@ -33,6 +32,11 @@ The Postgres schema follows a hybrid design:
    - Transactions (`Client.WithTx`) for operations that coordinate across multiple statements (e.g., "select a username hash that no other account has reserved"). The only advisory lock is the migrator's.
 
 7. **JSONB authoritative, columns are projections.** The JSONB column (e.g., `data` in accounts, groups, messages) holds the complete serialized struct. Promoted columns are copied from the struct on every write and stay in sync via application code, not triggers. This keeps schema migrations simple: adding a new field to the struct doesn't require a database alter; the field becomes part of the JSONB blob on next write.
+
+**Note, 2026-12-23.** Two details above differ from the code:
+
+- Point 3: `verification_sessions` has no `account_uuid` column. A session is keyed by its own id.
+- Point 5: the only expiry worker that deletes rows by `expires_at` is the one for username reservations. The other tables are cleaned or checked by their own stores. Messages have no expiry: they stay until they are acknowledged or deleted. See [background workers](../../background-workers/engineering.md).
 
 ## Alternatives considered
 
@@ -54,13 +58,13 @@ The Postgres schema follows a hybrid design:
 - Migration clarity. Every schema change is a readable .sql file in version control; no implicit migrations hidden in code.
 
 **Costs:**
-- Multiple schema versions to maintain. Changes to the Postgres schema may also need to be applied to the qrdb stores. `docs/storage/schema-*.md` files track this.
+- Multiple schema versions to maintain. Changes to the Postgres schema may also need to be applied to the qrdb stores. [../../pluggable-storage/engineering.md](../../pluggable-storage/engineering.md) describes both.
 - Schema coupling. The Postgres schema defines what domain fields are indexed. Adding a new commonly-queried field may require a database index; removing an indexed field requires coordination between application code and the schema.
 - No automatic TTL. Background workers must be deployed and scheduled to manage `expires_at` cleanup. This is operationally simpler than cloud-provider TTL but requires monitoring and tuning.
 
 ## References
 
 - [ADR-0001](0001-pluggable-storage.md): storage pluggability.
-- [../../storage/schema-postgres.md](../../storage/schema-postgres.md): table-by-table reference.
+- [../../pluggable-storage/engineering.md](../../pluggable-storage/engineering.md#postgres-tables): table-by-table reference.
 - Implementation: `pkg/storage/postgres/` (store implementations, embedded migrations).
 - Contract tests: `test/integration/storage/`.
