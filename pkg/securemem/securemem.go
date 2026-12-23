@@ -37,7 +37,7 @@ var (
 	newAllocator              = secure.NewAllocatorWithinRLimit
 	setAllocator              = secure.SetAllocator
 	processAllocator          = secure.ProcessAllocator
-	allocatorLimit            = (*secure.Allocator).Limit
+	allocatorLimit            = secure.Allocator.Limit
 	wipeAll                   = secure.WipeAll
 )
 

@@ -25,10 +25,10 @@ func TestMain(m *testing.M) {
 	discoverLockedMemoryLimit = func() (secure.LockedMemoryLimit, error) {
 		return secure.LockedMemoryLimit{}, errUnstubbedSeam
 	}
-	newAllocator = func(int64) (*secure.Allocator, error) { return nil, errUnstubbedSeam }
-	setAllocator = func(*secure.Allocator) error { return errUnstubbedSeam }
-	processAllocator = func() (*secure.Allocator, error) { return nil, errUnstubbedSeam }
-	allocatorLimit = func(*secure.Allocator) int64 { return -1 }
+	newAllocator = func(int64) (secure.Allocator, error) { return nil, errUnstubbedSeam }
+	setAllocator = func(secure.Allocator) error { return errUnstubbedSeam }
+	processAllocator = func() (secure.Allocator, error) { return nil, errUnstubbedSeam }
+	allocatorLimit = func(secure.Allocator) int64 { return -1 }
 	wipeAll = func(context.Context) (int, error) { return 0, errUnstubbedSeam }
 	os.Exit(m.Run())
 }
@@ -75,20 +75,20 @@ func stubLifecycle(t *testing.T) *lifecycle {
 		l.calls = append(l.calls, "discover")
 		return l.limit, l.limitErr
 	}
-	newAllocator = func(n int64) (*secure.Allocator, error) {
+	newAllocator = func(n int64) (secure.Allocator, error) {
 		l.calls = append(l.calls, "newAllocator")
 		l.budget = n
 		return nil, l.allocErr
 	}
-	setAllocator = func(*secure.Allocator) error {
+	setAllocator = func(secure.Allocator) error {
 		l.calls = append(l.calls, "setAllocator")
 		return l.setErr
 	}
-	processAllocator = func() (*secure.Allocator, error) {
+	processAllocator = func() (secure.Allocator, error) {
 		l.calls = append(l.calls, "processAllocator")
 		return nil, l.installedErr
 	}
-	allocatorLimit = func(*secure.Allocator) int64 { return l.installedLimit }
+	allocatorLimit = func(secure.Allocator) int64 { return l.installedLimit }
 	wipeAll = func(ctx context.Context) (int, error) {
 		l.calls = append(l.calls, "wipe")
 		return l.wipe(ctx)
@@ -373,6 +373,23 @@ func TestInstallBudget_AlreadyInstalledMismatch(t *testing.T) {
 	}
 	if mismatch.BudgetBytes != defaultBudgetBytes || mismatch.InstalledBytes != l.installedLimit {
 		t.Errorf("mismatch = %+v, want budget %d installed %d", mismatch, defaultBudgetBytes, l.installedLimit)
+	}
+}
+
+// realAllocatorLimit is the production seam, captured before TestMain stubs it.
+var realAllocatorLimit = allocatorLimit
+
+// fixedLimitAllocator is a secure.Allocator that answers only Limit.
+type fixedLimitAllocator struct {
+	secure.Allocator
+	limit int64
+}
+
+func (a fixedLimitAllocator) Limit() int64 { return a.limit }
+
+func TestAllocatorLimit_ReadsTheAllocator(t *testing.T) {
+	if got := realAllocatorLimit(fixedLimitAllocator{limit: defaultBudgetBytes}); got != defaultBudgetBytes {
+		t.Fatalf("allocatorLimit = %d, want %d", got, defaultBudgetBytes)
 	}
 }
 
