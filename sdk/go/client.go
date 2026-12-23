@@ -109,6 +109,9 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 // Close releases all resources and wipes sensitive material from memory.
 func (c *Client) Close() error {
 	c.config.Destroy()
+	if c.crypto != nil && c.crypto.ownedIdentity != nil {
+		c.crypto.ownedIdentity.ZeroizePrivateKey()
+	}
 	if c.store != nil {
 		return c.store.Close()
 	}

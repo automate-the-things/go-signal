@@ -113,6 +113,7 @@ func (c *Client) Register(ctx context.Context, number, sessionID string) (*Regis
 	if err != nil {
 		return nil, signalerrors.Wrap(signalerrors.ErrInternal, "generate ACI identity key", err)
 	}
+	defer aciKeyPair.ZeroizePrivateKey()
 	aciPubKey := identity.NewKey(aciKeyPair.PublicKey())
 	aciIdentity := identity.NewKeyPair(aciPubKey, aciKeyPair.PrivateKey())
 
@@ -121,6 +122,7 @@ func (c *Client) Register(ctx context.Context, number, sessionID string) (*Regis
 	if err != nil {
 		return nil, signalerrors.Wrap(signalerrors.ErrInternal, "generate PNI identity key", err)
 	}
+	defer pniKeyPair.ZeroizePrivateKey()
 	pniPubKey := identity.NewKey(pniKeyPair.PublicKey())
 	pniIdentity := identity.NewKeyPair(pniPubKey, pniKeyPair.PrivateKey())
 
@@ -286,6 +288,9 @@ func (c *Client) ReplenishPreKeys(ctx context.Context) error {
 		if err != nil {
 			return signalerrors.Wrap(signalerrors.ErrInternal, "generate pre-key", err)
 		}
+		// Only the public half is used; the private half holds locked memory
+		// until it is wiped.
+		kp.ZeroizePrivateKey()
 		preKeys = append(preKeys, map[string]any{
 			"keyId":     uint64(countResp.Count + i + 1),
 			"publicKey": base64.StdEncoding.EncodeToString(kp.PublicKey().Serialize()),
@@ -352,8 +357,9 @@ func (c *Client) ListAccounts() ([]Account, error) {
 
 // --- Key generation helpers ---
 
-// generateKeyPair makes every key pair of the client. Tests replace it to
-// fail key generation.
+// generateKeyPair makes every key pair of the client. The private key holds
+// locked memory until ZeroizePrivateKey, which the caller must see to. Tests
+// replace it to fail key generation and to follow the keys.
 var generateKeyPair = ecc.GenerateKeyPair
 
 type signedPreKeyJSON struct {
@@ -367,6 +373,7 @@ func generateSignedPreKey(id *identity.KeyPair, keyID uint64) (*signedPreKeyJSON
 	if err != nil {
 		return nil, err
 	}
+	defer preKeyPair.ZeroizePrivateKey()
 	pubBytes := preKeyPair.PublicKey().Serialize()
 	sig, err := ecc.CalculateSignature(id.PrivateKey(), pubBytes)
 	if err != nil {

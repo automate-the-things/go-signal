@@ -673,6 +673,105 @@ func failKeyGeneration(t *testing.T, n int) {
 	}
 }
 
+// followKeys returns a check that the client made want key pairs since the
+// call and that every private key among them is wiped. Call it after
+// failKeyGeneration, whose failures it does not count. Such a test must not
+// run in parallel with another.
+func followKeys(t *testing.T) (requireWiped func(want int)) {
+	t.Helper()
+	original := generateKeyPair
+	t.Cleanup(func() { generateKeyPair = original })
+	var made []*ecc.ECKeyPair
+	generateKeyPair = func() (*ecc.ECKeyPair, error) {
+		kp, err := original()
+		if err == nil {
+			made = append(made, kp)
+		}
+		return kp, err
+	}
+	return func(want int) {
+		t.Helper()
+		if len(made) != want {
+			t.Errorf("%d key pairs were made, want %d", len(made), want)
+		}
+		for i, kp := range made {
+			key, ok := kp.PrivateKey().(*ecc.GuardedECPrivateKey)
+			if !ok {
+				t.Fatalf("private key %d is a %T, not in guarded memory", i+1, kp.PrivateKey())
+			}
+			if !key.IsDestroyed() {
+				t.Errorf("private key %d still holds locked memory", i+1)
+			}
+		}
+	}
+}
+
+func TestClient_Register_WipesPrivateKeys(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status  int
+		saveErr error
+		wantErr bool
+	}{
+		"success":                {status: http.StatusOK},
+		"server error":           {status: http.StatusInternalServerError, wantErr: true},
+		"credentials not stored": {status: http.StatusOK, saveErr: errors.New("disk full"), wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_ = json.NewEncoder(w).Encode(RegistrationResult{UUID: "u", PNI: "p"})
+			}))
+			defer srv.Close()
+			c := newTestClient(t, srv.URL, &mockStore{saveCredErr: tc.saveErr})
+			requireWiped := followKeys(t)
+
+			if _, err := c.Register(context.Background(), "+15550000001", "sess-1"); (err != nil) != tc.wantErr {
+				t.Errorf("Register error = %v, want an error: %v", err, tc.wantErr)
+			}
+			requireWiped(6)
+		})
+	}
+}
+
+func TestClient_ReplenishPreKeys_WipesPrivateKeys(t *testing.T) {
+	for name, uploadStatus := range map[string]int{
+		"success":       http.StatusOK,
+		"upload failed": http.StatusInternalServerError,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					w.WriteHeader(uploadStatus)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"count": 3})
+			}))
+			defer srv.Close()
+			c := newTestClient(t, srv.URL, &mockStore{credentials: &Credentials{UUID: "user-uuid", DeviceID: 1}})
+			requireWiped := followKeys(t)
+
+			if err := c.ReplenishPreKeys(context.Background()); (err != nil) != (uploadStatus != http.StatusOK) {
+				t.Errorf("ReplenishPreKeys error = %v with upload status %d", err, uploadStatus)
+			}
+			requireWiped(100)
+		})
+	}
+}
+
+func TestGenerateSignedPreKey_WipesPrivateKeyWhenSigningFails(t *testing.T) {
+	kp, err := ecc.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+	id := identity.NewKeyPair(identity.NewKey(kp.PublicKey()), kp.PrivateKey())
+	kp.ZeroizePrivateKey()
+	requireWiped := followKeys(t)
+
+	if _, err := generateSignedPreKey(id, 1); err == nil {
+		t.Error("a pre-key was signed with a wiped key")
+	}
+	requireWiped(1)
+}
+
 // TestClient_Register_KeyGenerationFails fails each key a registration makes:
 // two identities, two signed pre-keys and two last-resort pre-keys.
 func TestClient_Register_KeyGenerationFails(t *testing.T) {
@@ -687,6 +786,7 @@ func TestClient_Register_KeyGenerationFails(t *testing.T) {
 			ms := &mockStore{}
 			c := newTestClient(t, srv.URL, ms)
 			failKeyGeneration(t, n)
+			requireWiped := followKeys(t)
 
 			if _, err := c.Register(context.Background(), "+15550000001", "sess-1"); !errors.Is(err, errKeyGeneration) {
 				t.Errorf("Register error = %v, want %v", err, errKeyGeneration)
@@ -697,6 +797,7 @@ func TestClient_Register_KeyGenerationFails(t *testing.T) {
 			if ms.credentials != nil || c.config.Password != nil {
 				t.Error("a failed registration left credentials behind")
 			}
+			requireWiped(n - 1)
 		})
 	}
 }
@@ -712,6 +813,7 @@ func TestClient_ReplenishPreKeys_KeyGenerationFails(t *testing.T) {
 	defer srv.Close()
 	c := newTestClient(t, srv.URL, &mockStore{credentials: &Credentials{UUID: "user-uuid", DeviceID: 1}})
 	failKeyGeneration(t, 50)
+	requireWiped := followKeys(t)
 
 	if err := c.ReplenishPreKeys(context.Background()); !errors.Is(err, errKeyGeneration) {
 		t.Errorf("ReplenishPreKeys error = %v, want %v", err, errKeyGeneration)
@@ -719,6 +821,7 @@ func TestClient_ReplenishPreKeys_KeyGenerationFails(t *testing.T) {
 	if got := uploads.Load(); got != 0 {
 		t.Errorf("the server received %d uploads", got)
 	}
+	requireWiped(49)
 }
 
 func TestRandomRegistrationID_Range(t *testing.T) {

@@ -28,6 +28,9 @@ type cryptoState struct {
 	signedPreKeyStore store.SignedPreKey
 	identityStore     store.IdentityKey
 	senderKeyStore    groupstore.SenderKey
+	// ownedIdentity is the identity key pair initCrypto generated, which
+	// Close wipes. It is nil when the caller injected the stores.
+	ownedIdentity *ecc.ECKeyPair
 }
 
 // initCrypto uses CryptoStores when set, else file stores in DataDir.
@@ -92,6 +95,7 @@ func (c *Client) initCrypto() error {
 
 	identityStore, err := newFileIdentityStore(c.config.DataDir, identityKeyPair, regID)
 	if err != nil {
+		kp.ZeroizePrivateKey()
 		return signalerrors.Wrap(signalerrors.ErrInternal, "init identity store", err)
 	}
 
@@ -102,6 +106,7 @@ func (c *Client) initCrypto() error {
 		signedPreKeyStore: signedPreKeyStore,
 		identityStore:     identityStore,
 		senderKeyStore:    senderKeyStore,
+		ownedIdentity:     kp,
 	}
 
 	return nil

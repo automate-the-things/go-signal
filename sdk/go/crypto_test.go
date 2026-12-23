@@ -78,6 +78,37 @@ func TestInitCrypto_KeyGenerationFails(t *testing.T) {
 	}
 }
 
+// TestInitCrypto_IdentityStoreFails_WipesPrivateKey blocks the identity store's
+// directory with a file.
+func TestInitCrypto_IdentityStoreFails_WipesPrivateKey(t *testing.T) {
+	c := newTestClient(t, "http://localhost", &stubStore{})
+	if err := os.WriteFile(filepath.Join(c.config.DataDir, "identity_keys"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	requireWiped := followKeys(t)
+	if err := c.initCrypto(); err == nil {
+		t.Error("initCrypto succeeded with no identity store")
+	}
+	requireWiped(1)
+}
+
+func TestClient_Close_WipesItsIdentityKey(t *testing.T) {
+	c := newTestClient(t, "http://localhost", &stubStore{})
+	requireWiped := followKeys(t)
+	if err := c.initCrypto(); err != nil {
+		t.Fatalf("initCrypto: %v", err)
+	}
+	if _, err := ecc.CalculateSignature(c.crypto.identityStore.GetIdentityKeyPair().PrivateKey(), []byte("m")); err != nil {
+		t.Errorf("the identity key does not sign before Close: %v", err)
+	}
+	for range 2 {
+		if err := c.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}
+	requireWiped(1)
+}
+
 // TestEnsureSession_MalformedOneTimePreKey serves a bundle that is valid but
 // for its one-time pre-key. The key is refused rather than left out of the
 // session while its ID is still sent.
