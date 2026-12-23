@@ -13,6 +13,7 @@ import (
 
 	signalerrors "github.com/jeremyhahn/go-signal/pkg/errors"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/dao"
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
 	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -820,14 +821,12 @@ func TestEngineKVStoreAdapter_RegisterEntityIndexes_ChangedDefinitionIsRefused(t
 		{"numeric unique", numeric, func(i *kvstore.EntityIndex) { i.Unique = false }},
 		{"numeric sparse", numeric, func(i *kvstore.EntityIndex) { i.Sparse = true }},
 		{"numeric case sensitivity", numeric, func(i *kvstore.EntityIndex) { i.CaseSensitive = true }},
-		{"numeric prefix", numeric, func(i *kvstore.EntityIndex) { i.KeyPrefix = "other/" }},
 		{"text over numeric", numeric, func(i *kvstore.EntityIndex) { i.Numeric = false }},
 		{"numeric over text", text, func(i *kvstore.EntityIndex) { i.Numeric = true }},
 		{"text JSON field", text, func(i *kvstore.EntityIndex) { i.JSONFieldName = "b" }},
 		{"text unique", text, func(i *kvstore.EntityIndex) { i.Unique = false }},
 		{"text sparse", text, func(i *kvstore.EntityIndex) { i.Sparse = true }},
 		{"text case sensitivity", text, func(i *kvstore.EntityIndex) { i.CaseSensitive = true }},
-		{"text prefix", text, func(i *kvstore.EntityIndex) { i.KeyPrefix = "other/" }},
 		{"compound JSON fields", compound, func(i *kvstore.EntityIndex) { i.JSONFieldNames = []string{"b", "a"} }},
 		{"compound unique", compound, func(i *kvstore.EntityIndex) { i.Unique = false }},
 		{"compound sparse", compound, func(i *kvstore.EntityIndex) { i.Sparse = true }},
@@ -862,6 +861,94 @@ func TestEngineKVStoreAdapter_RegisterEntityIndexes_ChangedDefinitionIsRefused(t
 			assert.Equal(t, [][]byte{[]byte("things/1")}, keys)
 		})
 	}
+}
+
+// TestEngineKVStoreAdapter_RegisterEntityIndexes_ForeignScopeIsRefused
+// registers indexes under a name or key prefix the engine cannot keep. Each is
+// refused as unsupported and nothing is registered, the index listed before it
+// included. The same index with the engine's own name and prefix spelled out
+// is registered and answers under that name.
+func TestEngineKVStoreAdapter_RegisterEntityIndexes_ForeignScopeIsRefused(t *testing.T) {
+	ctx := context.Background()
+	for kind, idx := range map[string]kvstore.EntityIndex{
+		"numeric":  {FieldName: "A", JSONFieldName: "a", Unique: true, Numeric: true},
+		"text":     {FieldName: "A", JSONFieldName: "a", Unique: true},
+		"compound": {FieldNames: []string{"A", "B"}, JSONFieldNames: []string{"a", "b"}, Unique: true},
+	} {
+		for _, tc := range []struct {
+			name       string
+			entityType string
+			change     func(*kvstore.EntityIndex, string)
+		}{
+			{"database-qualified name", "things", func(i *kvstore.EntityIndex, own string) { i.IndexName = "db." + own }},
+			{"namespaced prefix", "things", func(i *kvstore.EntityIndex, _ string) { i.KeyPrefix = "tenant/things/" }},
+			{"name and prefix", "things", func(i *kvstore.EntityIndex, own string) {
+				i.IndexName, i.KeyPrefix = "tenant/db/"+own, "tenant/db/things/"
+			}},
+			{"namespaced entity type", "tenant/db/things", func(*kvstore.EntityIndex, string) {}},
+		} {
+			t.Run(kind+" "+tc.name, func(t *testing.T) {
+				a := newTestAdapter(t)
+				own, _ := defineIndex(tc.entityType, idx)
+				foreign := idx
+				tc.change(&foreign, own)
+				added := kvstore.EntityIndex{FieldName: "Added", JSONFieldName: "a", Numeric: true}
+				err := a.RegisterEntityIndexes(tc.entityType, []kvstore.EntityIndex{added, foreign})
+				require.ErrorIs(t, err, kvstore.ErrIndexUnsupported)
+
+				names, err := a.engine.Lookup(ctx, index.IndexListRequest{})
+				require.NoError(t, err)
+				assert.Empty(t, names)
+			})
+		}
+		t.Run(kind+" own name and prefix", func(t *testing.T) {
+			a := newTestAdapter(t)
+			own, _ := defineIndex("things", idx)
+			spelled := idx
+			spelled.IndexName, spelled.KeyPrefix = own, "things/"
+			require.NoError(t, a.RegisterEntityIndexes("things", []kvstore.EntityIndex{spelled}))
+			require.NoError(t, a.RegisterEntityIndexes("things", []kvstore.EntityIndex{idx}), "the default spelling is the same index")
+
+			require.NoError(t, a.Put(ctx, "things/1", []byte(`{"a":9,"b":5}`)))
+			require.Error(t, a.Put(ctx, "things/2", []byte(`{"a":9,"b":5}`)), "the index is not unique")
+			var keys [][]byte
+			var err error
+			if idx.IsCompound() {
+				keys, err = a.QueryCompoundIndex(ctx, own, [][]byte{[]byte("9"), []byte("5")})
+			} else {
+				keys, err = a.QueryIndex(ctx, own, []byte("9"))
+			}
+			require.NoError(t, err)
+			assert.Equal(t, [][]byte{[]byte("things/1")}, keys)
+		})
+	}
+}
+
+type scopedEntity struct {
+	ID   uint64 `json:"id"`
+	Name string `json:"name" index:"true"`
+}
+
+func (e *scopedEntity) EntityID() uint64      { return e.ID }
+func (e *scopedEntity) SetEntityID(id uint64) { e.ID = id }
+
+// TestEngineKVStoreAdapter_DatabaseDAOFindsItsRecords queries an indexed field
+// through a DAO that qualifies its index names with a database. A planned query
+// falls back to a full scan; a direct index query is refused, not left empty.
+func TestEngineKVStoreAdapter_DatabaseDAOFindsItsRecords(t *testing.T) {
+	ctx := context.Background()
+	d, err := dao.New(newTestAdapter(t), "things", func() *scopedEntity { return &scopedEntity{} }, dao.WithDatabase("db"))
+	require.NoError(t, err)
+	require.NoError(t, d.Save(ctx, &scopedEntity{ID: 1, Name: "a"}))
+	require.NoError(t, d.Save(ctx, &scopedEntity{ID: 2, Name: "b"}))
+
+	_, err = d.QueryByIndex(ctx, "Name", "b")
+	require.ErrorIs(t, err, kvstore.ErrIndexUnsupported)
+
+	found, err := d.Find(ctx).Where("Name = ?", "b").Execute()
+	require.NoError(t, err)
+	require.Len(t, found, 1)
+	assert.Equal(t, uint64(2), found[0].ID)
 }
 
 // TestEngineKVStoreAdapter_RegisterEntityIndexes_SameDefinitionIsANoOp
@@ -985,12 +1072,21 @@ func TestEngineKVStoreAdapter_RegisterEntityIndexes_FailingIsInvisibleToReaders(
 
 // -- engineKVStoreAdapter: QueryIndex --
 
-func TestEngineKVStoreAdapter_QueryIndex_NonExistentReturnsNil(t *testing.T) {
-	// Lookup on a non-existent index returns "not found" which is absorbed.
+// TestEngineKVStoreAdapter_UnregisteredIndexIsUnsupported queries an index that
+// was never registered: each query must refuse it, not answer "no matches".
+func TestEngineKVStoreAdapter_UnregisteredIndexIsUnsupported(t *testing.T) {
 	a := newTestAdapter(t)
-	keys, err := a.QueryIndex(context.Background(), "messages.NoSuchIndex", []byte("v"))
-	require.NoError(t, err)
-	assert.Nil(t, keys)
+	ctx := context.Background()
+	for name, query := range map[string]func() error{
+		"QueryIndex":         func() error { _, err := a.QueryIndex(ctx, "messages.None", []byte("v")); return err },
+		"ScanIndex":          func() error { _, err := a.ScanIndex(ctx, "messages.None", nil, nil); return err },
+		"QueryCompoundIndex": func() error { _, err := a.QueryCompoundIndex(ctx, "messages.None", nil); return err },
+		"ScanCompoundIndex":  func() error { _, err := a.ScanCompoundIndex(ctx, "messages.None", nil, nil, nil); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorIs(t, query(), kvstore.ErrIndexUnsupported)
+		})
+	}
 }
 
 func TestEngineKVStoreAdapter_QueryIndex_AfterRegister(t *testing.T) {
@@ -1011,8 +1107,7 @@ func TestEngineKVStoreAdapter_QueryIndex_AfterRegister(t *testing.T) {
 func TestEngineKVStoreAdapter_QueryIndex_NonNotFoundError(t *testing.T) {
 	// countingStorage lets every iterator that registration opens (index
 	// clear and backfill) succeed, then injects an I/O error on the next
-	// iterator creation, inside StoragePebbleIndex.Get. This exercises the "return nil, err" branch in QueryIndex (line 115)
-	// that fires when the error from the engine does not contain "not found".
+	// iterator creation, inside StoragePebbleIndex.Get. QueryIndex returns it.
 	stg := &countingStorage{
 		MemoryStorage: memory.NewStorage(),
 		n:             math.MaxInt32,
@@ -1036,7 +1131,6 @@ func TestEngineKVStoreAdapter_QueryIndex_NonNotFoundError(t *testing.T) {
 // -- engineKVStoreAdapter: ScanIndex --
 
 func TestEngineKVStoreAdapter_ScanIndex_NonExistentReturnsError(t *testing.T) {
-	// ScanIndex does not absorb "not found" — it returns the error directly.
 	a := newTestAdapter(t)
 	_, err := a.ScanIndex(context.Background(), "messages.NoSuchIndex", nil, nil)
 	require.Error(t, err)

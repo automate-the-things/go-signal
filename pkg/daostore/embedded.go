@@ -65,7 +65,6 @@ type engineState struct {
 type indexDefinition struct {
 	fields        []string
 	jsonFields    []string
-	prefix        string
 	numeric       bool
 	unique        bool
 	sparse        bool
@@ -75,7 +74,6 @@ type indexDefinition struct {
 func (d indexDefinition) equal(o indexDefinition) bool {
 	return slices.Equal(d.fields, o.fields) &&
 		slices.Equal(d.jsonFields, o.jsonFields) &&
-		d.prefix == o.prefix &&
 		d.numeric == o.numeric &&
 		d.unique == o.unique &&
 		d.sparse == o.sparse &&
@@ -88,7 +86,6 @@ func defineIndex(entityType string, idx kvstore.EntityIndex) (string, indexDefin
 	def := indexDefinition{
 		fields:        []string{idx.FieldName},
 		jsonFields:    []string{idx.JSONFieldName},
-		prefix:        idx.ResolvedPrefix(entityType),
 		numeric:       idx.Numeric,
 		unique:        idx.Unique,
 		sparse:        idx.Sparse,
@@ -99,6 +96,31 @@ func defineIndex(entityType string, idx kvstore.EntityIndex) (string, indexDefin
 		def.jsonFields = slices.Clone(idx.JSONFieldNames)
 	}
 	return entityType + "." + strings.Join(def.fields, "_"), def
+}
+
+// checkIndexScope refuses an index the engine cannot keep under the name and
+// key prefix the caller resolved. The engine names every entity index
+// "{entityType}.{FieldName}" and maintains it over "{entityType}/", so any
+// other name or prefix would register an index that queries miss or that holds
+// no records. The error wraps kvstore.ErrIndexUnsupported, on which a DAO
+// plans full scans.
+func checkIndexScope(entityType, name string, idx kvstore.EntityIndex) error {
+	prefix := entityType + "/"
+	if idx.IndexName != "" && idx.IndexName != name {
+		return signalerrors.Wrap(signalerrors.ErrInvalidArgument,
+			"index "+idx.IndexName+" can only be named "+name, kvstore.ErrIndexUnsupported)
+	}
+	if got := idx.ResolvedPrefix(entityType); got != prefix {
+		return signalerrors.Wrap(signalerrors.ErrInvalidArgument,
+			"index "+name+" can only cover "+prefix+", not "+got, kvstore.ErrIndexUnsupported)
+	}
+	// An entity type of three or more segments reads as a namespace, which the
+	// engine puts in front of the prefix a second time.
+	if scope := string(engine.ComposeIndexScope(name, prefix)); scope != prefix {
+		return signalerrors.Wrap(signalerrors.ErrInvalidArgument,
+			"index "+name+" would cover "+scope+", not "+prefix, kvstore.ErrIndexUnsupported)
+	}
+	return nil
 }
 
 // uniqueNumeric is the scope and field of a unique numeric index.
@@ -241,8 +263,9 @@ func (a *engineKVStoreAdapter) Exists(_ context.Context, key string) (bool, erro
 // RegisterEntityIndexes registers the entity type's indexes, all or none.
 // Repeating a definition changes nothing. A definition that differs from the
 // registered one of the same name, or from another in the same call, is
-// refused before any change. Definitions live in memory only, so a data
-// directory whose text index becomes numeric is no conflict: after a reopen
+// refused before any change, as is one whose resolved name or key prefix is not
+// the entity type's own (checkIndexScope). Definitions live in memory only, so a
+// data directory whose text index becomes numeric is no conflict: after a reopen
 // no index of the name is registered, and the create rebuilds the entries.
 func (a *engineKVStoreAdapter) RegisterEntityIndexes(entityType string, indexes []kvstore.EntityIndex) (err error) {
 	st := a.state()
@@ -253,6 +276,9 @@ func (a *engineKVStoreAdapter) RegisterEntityIndexes(entityType string, indexes 
 	var pending []kvstore.EntityIndex
 	for _, idx := range indexes {
 		name, def := defineIndex(entityType, idx)
+		if err := checkIndexScope(entityType, name, idx); err != nil {
+			return err
+		}
 		known, ok := st.indexes[name]
 		if !ok {
 			known, ok = defs[name]
@@ -376,17 +402,24 @@ func (a *engineKVStoreAdapter) apply(cmd []byte) error {
 	return nil
 }
 
-// QueryIndex answers a lookup that finds nothing, a missing index included,
-// with no keys.
+// requireIndex refuses a query of an index that was never registered, which an
+// empty answer would pass off as an index with no matches. The caller holds
+// the state lock.
+func (st *engineState) requireIndex(name string) error {
+	if _, ok := st.indexes[name]; !ok {
+		return signalerrors.Wrap(signalerrors.ErrNotFound, "index "+name+" is not registered", kvstore.ErrIndexUnsupported)
+	}
+	return nil
+}
+
 func (a *engineKVStoreAdapter) QueryIndex(ctx context.Context, indexName string, value []byte) ([][]byte, error) {
 	st := a.state()
 	st.mu.RLock()
 	defer st.mu.RUnlock()
-	keys, err := a.lookupIndexKeys(ctx, indexName, value)
-	if err != nil && strings.Contains(err.Error(), "not found") {
-		return nil, nil
+	if err := st.requireIndex(indexName); err != nil {
+		return nil, err
 	}
-	return keys, err
+	return a.lookupIndexKeys(ctx, indexName, value)
 }
 
 // lookupIndexKeys returns the keys an index holds for value, and every error
@@ -407,6 +440,9 @@ func (a *engineKVStoreAdapter) ScanIndex(ctx context.Context, indexName string, 
 	st := a.state()
 	st.mu.RLock()
 	defer st.mu.RUnlock()
+	if err := st.requireIndex(indexName); err != nil {
+		return nil, err
+	}
 	return a.scanIndexKeys(ctx, indexName, start, end)
 }
 
@@ -428,6 +464,9 @@ func (a *engineKVStoreAdapter) QueryCompoundIndex(ctx context.Context, indexName
 	st := a.state()
 	st.mu.RLock()
 	defer st.mu.RUnlock()
+	if err := st.requireIndex(indexName); err != nil {
+		return nil, err
+	}
 	result, err := a.engine.Lookup(ctx, index.CompoundIndexQueryRequest{IndexName: indexName, Values: values})
 	if err != nil {
 		return nil, err
@@ -443,6 +482,9 @@ func (a *engineKVStoreAdapter) ScanCompoundIndex(ctx context.Context, indexName 
 	st := a.state()
 	st.mu.RLock()
 	defer st.mu.RUnlock()
+	if err := st.requireIndex(indexName); err != nil {
+		return nil, err
+	}
 	result, err := a.engine.Lookup(ctx, index.CompoundIndexScanRequest{IndexName: indexName, PrefixValues: prefixValues, RangeStart: rangeStart, RangeEnd: rangeEnd})
 	if err != nil {
 		return nil, err
