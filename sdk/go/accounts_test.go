@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-libsignal/pkg/ecc"
@@ -627,15 +629,95 @@ func TestGenerateDummyPQPreKey_NonNil(t *testing.T) {
 	pubKey := identity.NewKey(kp.PublicKey())
 	idKP := identity.NewKeyPair(pubKey, kp.PrivateKey())
 
-	pq := generateDummyPQPreKey(idKP)
-	if pq == nil {
-		t.Fatal("expected non-nil result")
+	pq, err := generateDummyPQPreKey(idKP)
+	if err != nil {
+		t.Fatalf("generateDummyPQPreKey: %v", err)
 	}
 	if pq.PublicKey == "" {
 		t.Error("PublicKey is empty")
 	}
 	if pq.Signature == "" {
 		t.Error("Signature is empty")
+	}
+}
+
+func TestGenerateDummyPQPreKey_SignatureFails(t *testing.T) {
+	kp, err := ecc.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+	idKP := identity.NewKeyPair(identity.NewKey(kp.PublicKey()), kp.PrivateKey())
+	kp.ZeroizePrivateKey()
+
+	if pq, err := generateDummyPQPreKey(idKP); err == nil {
+		t.Fatalf("a pre-key was made with no key to sign it: %+v", pq)
+	}
+}
+
+var errKeyGeneration = errors.New("no entropy")
+
+// failKeyGeneration makes the client's key generation fail from call number n
+// on, counting from 1, until the test ends. Such a test must not run in
+// parallel with another.
+func failKeyGeneration(t *testing.T, n int) {
+	t.Helper()
+	original := generateKeyPair
+	t.Cleanup(func() { generateKeyPair = original })
+	calls := 0
+	generateKeyPair = func() (*ecc.ECKeyPair, error) {
+		calls++
+		if calls >= n {
+			return nil, errKeyGeneration
+		}
+		return original()
+	}
+}
+
+// TestClient_Register_KeyGenerationFails fails each key a registration makes:
+// two identities, two signed pre-keys and two last-resort pre-keys.
+func TestClient_Register_KeyGenerationFails(t *testing.T) {
+	for n := 1; n <= 6; n++ {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				_ = json.NewEncoder(w).Encode(RegistrationResult{UUID: "u", PNI: "p"})
+			}))
+			defer srv.Close()
+			ms := &mockStore{}
+			c := newTestClient(t, srv.URL, ms)
+			failKeyGeneration(t, n)
+
+			if _, err := c.Register(context.Background(), "+15550000001", "sess-1"); !errors.Is(err, errKeyGeneration) {
+				t.Errorf("Register error = %v, want %v", err, errKeyGeneration)
+			}
+			if got := requests.Load(); got != 0 {
+				t.Errorf("the server received %d requests", got)
+			}
+			if ms.credentials != nil || c.config.Password != nil {
+				t.Error("a failed registration left credentials behind")
+			}
+		})
+	}
+}
+
+func TestClient_ReplenishPreKeys_KeyGenerationFails(t *testing.T) {
+	var uploads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			uploads.Add(1)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"count": 3})
+	}))
+	defer srv.Close()
+	c := newTestClient(t, srv.URL, &mockStore{credentials: &Credentials{UUID: "user-uuid", DeviceID: 1}})
+	failKeyGeneration(t, 50)
+
+	if err := c.ReplenishPreKeys(context.Background()); !errors.Is(err, errKeyGeneration) {
+		t.Errorf("ReplenishPreKeys error = %v, want %v", err, errKeyGeneration)
+	}
+	if got := uploads.Load(); got != 0 {
+		t.Errorf("the server received %d uploads", got)
 	}
 }
 

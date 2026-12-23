@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-libsignal/pkg/ecc"
@@ -62,6 +64,60 @@ func TestInitCrypto_InjectedStores(t *testing.T) {
 	// Second call is idempotent.
 	if err := c.initCrypto(); err != nil {
 		t.Fatalf("initCrypto second call: %v", err)
+	}
+}
+
+func TestInitCrypto_KeyGenerationFails(t *testing.T) {
+	c := newTestClient(t, "http://localhost", &stubStore{})
+	failKeyGeneration(t, 1)
+	if err := c.initCrypto(); !errors.Is(err, errKeyGeneration) {
+		t.Errorf("initCrypto error = %v, want %v", err, errKeyGeneration)
+	}
+	if c.crypto != nil {
+		t.Error("a failed initialization left crypto state behind")
+	}
+}
+
+// TestEnsureSession_MalformedOneTimePreKey serves a bundle that is valid but
+// for its one-time pre-key. The key is refused rather than left out of the
+// session while its ID is still sent.
+func TestEnsureSession_MalformedOneTimePreKey(t *testing.T) {
+	identityKP, err := ecc.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+	signed, err := generateSignedPreKey(
+		identity.NewKeyPair(identity.NewKey(identityKP.PublicKey()), identityKP.PrivateKey()), 1)
+	if err != nil {
+		t.Fatalf("generateSignedPreKey: %v", err)
+	}
+
+	for name, publicKey := range map[string]string{
+		"not base64": "!!!",
+		"empty":      "",
+		"wrong type": base64.StdEncoding.EncodeToString(make([]byte, 33)),
+		"too short":  base64.StdEncoding.EncodeToString([]byte{ecc.DjbType, 1, 2}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"identityKey": base64.StdEncoding.EncodeToString(identityKP.PublicKey().Serialize()),
+					"devices": []any{map[string]any{
+						"deviceId":       1,
+						"registrationId": 1234,
+						"signedPreKey":   signed,
+						"preKey":         map[string]any{"keyId": 10, "publicKey": publicKey},
+					}},
+				})
+			}))
+			defer srv.Close()
+			c := newTestClient(t, srv.URL, &stubStore{})
+
+			err := c.ensureSession(context.Background(), "recipient", 1)
+			if err == nil || !strings.Contains(err.Error(), "decode one-time pre-key") {
+				t.Errorf("ensureSession error = %v, want a one-time pre-key decode error", err)
+			}
+		})
 	}
 }
 

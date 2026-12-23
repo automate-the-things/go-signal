@@ -109,7 +109,7 @@ func (c *Client) SubmitVerificationCode(ctx context.Context, sessionID, code str
 // server, and saves credentials locally.
 func (c *Client) Register(ctx context.Context, number, sessionID string) (*RegistrationResult, error) {
 	// Generate identity key pair for ACI.
-	aciKeyPair, err := ecc.GenerateKeyPair()
+	aciKeyPair, err := generateKeyPair()
 	if err != nil {
 		return nil, signalerrors.Wrap(signalerrors.ErrInternal, "generate ACI identity key", err)
 	}
@@ -117,7 +117,7 @@ func (c *Client) Register(ctx context.Context, number, sessionID string) (*Regis
 	aciIdentity := identity.NewKeyPair(aciPubKey, aciKeyPair.PrivateKey())
 
 	// Generate identity key pair for PNI.
-	pniKeyPair, err := ecc.GenerateKeyPair()
+	pniKeyPair, err := generateKeyPair()
 	if err != nil {
 		return nil, signalerrors.Wrap(signalerrors.ErrInternal, "generate PNI identity key", err)
 	}
@@ -134,6 +134,16 @@ func (c *Client) Register(ctx context.Context, number, sessionID string) (*Regis
 		return nil, signalerrors.Wrap(signalerrors.ErrInternal, "generate PNI signed pre-key", err)
 	}
 
+	// Generate last-resort pre-keys.
+	aciLastResortPreKey, err := generateDummyPQPreKey(aciIdentity)
+	if err != nil {
+		return nil, signalerrors.Wrap(signalerrors.ErrInternal, "generate ACI last-resort pre-key", err)
+	}
+	pniLastResortPreKey, err := generateDummyPQPreKey(pniIdentity)
+	if err != nil {
+		return nil, signalerrors.Wrap(signalerrors.ErrInternal, "generate PNI last-resort pre-key", err)
+	}
+
 	// Generate registration IDs.
 	regID := randomRegistrationID()
 	pniRegID := randomRegistrationID()
@@ -144,6 +154,15 @@ func (c *Client) Register(ctx context.Context, number, sessionID string) (*Regis
 	if err != nil {
 		return nil, signalerrors.Wrap(signalerrors.ErrInternal, "protect auth password", err)
 	}
+	// Ownership of the sealed password transfers to the client config at the
+	// end of this function; until then every failure path must wipe it.
+	passwordOwned := true
+	defer func() {
+		if passwordOwned {
+			password.Destroy()
+		}
+	}()
+
 	// Wipe the plaintext immediately.
 	passwordPlainBytes := []byte(passwordPlain)
 	for i := range passwordPlainBytes {
@@ -170,18 +189,9 @@ func (c *Client) Register(ctx context.Context, number, sessionID string) (*Regis
 		"pniIdentityKey":        base64.StdEncoding.EncodeToString(pniIdentity.PublicKey().Serialize()),
 		"aciSignedPreKey":       aciSignedPreKey,
 		"pniSignedPreKey":       pniSignedPreKey,
-		"aciPqLastResortPreKey": generateDummyPQPreKey(aciIdentity),
-		"pniPqLastResortPreKey": generateDummyPQPreKey(pniIdentity),
+		"aciPqLastResortPreKey": aciLastResortPreKey,
+		"pniPqLastResortPreKey": pniLastResortPreKey,
 	}
-
-	// Ownership of the sealed password transfers to the client config at the
-	// end of this function; until then every failure path must wipe it.
-	passwordOwned := true
-	defer func() {
-		if passwordOwned {
-			password.Destroy()
-		}
-	}()
 
 	var result RegistrationResult
 	err = c.doRequestWithAuth(ctx, "POST", "/v1/registration", number, password.Plaintext(), regReq, &result)
@@ -272,9 +282,9 @@ func (c *Client) ReplenishPreKeys(ctx context.Context) error {
 	// Generate pre-keys. Use a simple incrementing ID scheme.
 	var preKeys []map[string]any
 	for i := 0; i < 100; i++ {
-		kp, err := ecc.GenerateKeyPair()
+		kp, err := generateKeyPair()
 		if err != nil {
-			continue
+			return signalerrors.Wrap(signalerrors.ErrInternal, "generate pre-key", err)
 		}
 		preKeys = append(preKeys, map[string]any{
 			"keyId":     uint64(countResp.Count + i + 1),
@@ -342,6 +352,10 @@ func (c *Client) ListAccounts() ([]Account, error) {
 
 // --- Key generation helpers ---
 
+// generateKeyPair makes every key pair of the client. Tests replace it to
+// fail key generation.
+var generateKeyPair = ecc.GenerateKeyPair
+
 type signedPreKeyJSON struct {
 	KeyID     uint64 `json:"keyId"`
 	PublicKey string `json:"publicKey"`
@@ -349,7 +363,7 @@ type signedPreKeyJSON struct {
 }
 
 func generateSignedPreKey(id *identity.KeyPair, keyID uint64) (*signedPreKeyJSON, error) {
-	preKeyPair, err := ecc.GenerateKeyPair()
+	preKeyPair, err := generateKeyPair()
 	if err != nil {
 		return nil, err
 	}
@@ -366,15 +380,8 @@ func generateSignedPreKey(id *identity.KeyPair, keyID uint64) (*signedPreKeyJSON
 }
 
 // generateDummyPQPreKey makes a last-resort pre-key from an EC key pair for servers that check only the signature format.
-func generateDummyPQPreKey(id *identity.KeyPair) *signedPreKeyJSON {
-	kp, _ := ecc.GenerateKeyPair()
-	pubBytes := kp.PublicKey().Serialize()
-	sig, _ := ecc.CalculateSignature(id.PrivateKey(), pubBytes)
-	return &signedPreKeyJSON{
-		KeyID:     1,
-		PublicKey: base64.StdEncoding.EncodeToString(pubBytes),
-		Signature: base64.StdEncoding.EncodeToString(sig[:]),
-	}
+func generateDummyPQPreKey(id *identity.KeyPair) (*signedPreKeyJSON, error) {
+	return generateSignedPreKey(id, 1)
 }
 
 func randomRegistrationID() uint32 {

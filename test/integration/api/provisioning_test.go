@@ -68,10 +68,10 @@ func TestDevices_LinkDevice(t *testing.T) {
 			"name":              base64.StdEncoding.EncodeToString([]byte("Linked Device")),
 			"capabilities":      map[string]bool{"storage": true},
 		},
-		"aciSignedPreKey":       testSignedPreKey(10),
-		"pniSignedPreKey":       testSignedPreKey(11),
-		"aciPqLastResortPreKey": testKEMPreKey(12),
-		"pniPqLastResortPreKey": testKEMPreKey(13),
+		"aciSignedPreKey":       testSignedPreKey(t, 10),
+		"pniSignedPreKey":       testSignedPreKey(t, 11),
+		"aciPqLastResortPreKey": testKEMPreKey(t, 12),
+		"pniPqLastResortPreKey": testKEMPreKey(t, 13),
 	}
 
 	linkResp := env.doAuthRequest(t, "PUT", "/v1/devices/link", linkReq, uuid, password)
@@ -108,10 +108,10 @@ func TestDevices_LinkDeviceInvalidCode(t *testing.T) {
 			"name":              base64.StdEncoding.EncodeToString([]byte("Bad Device")),
 			"capabilities":      map[string]bool{},
 		},
-		"aciSignedPreKey":       testSignedPreKey(10),
-		"pniSignedPreKey":       testSignedPreKey(11),
-		"aciPqLastResortPreKey": testKEMPreKey(12),
-		"pniPqLastResortPreKey": testKEMPreKey(13),
+		"aciSignedPreKey":       testSignedPreKey(t, 10),
+		"pniSignedPreKey":       testSignedPreKey(t, 11),
+		"aciPqLastResortPreKey": testKEMPreKey(t, 12),
+		"pniPqLastResortPreKey": testKEMPreKey(t, 13),
 	}
 
 	linkResp := env.doAuthRequest(t, "PUT", "/v1/devices/link", linkReq, uuid, password)
