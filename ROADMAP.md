@@ -16,10 +16,7 @@ Takes every crypto and wire-format primitive from go-libsignal.
 ## Complete
 
 - **account-registration** — verified sessions or recovery passwords create accounts — [#22](../../issues/22) — done
-- **phone-verification** — codes sent through Twilio, captcha-gated — [v0.1.1-alpha](../../tree/v0.1.1-alpha) — done
 - **authentication** — per-device Basic auth with redacted access logs — [#40](../../issues/40) — done
-- **fido2-webauthn** — hardware-key ceremonies under the `fido2` tag — [v0.1.1-alpha](../../tree/v0.1.1-alpha) — done
-- **multi-device** — devices linked through provisioning sockets — [v0.1.1-alpha](../../tree/v0.1.1-alpha) — done
 - **prekey-distribution** — one-time pre-keys consumed atomically — [v0.1.1-alpha](../../tree/v0.1.1-alpha) — done
 - **messaging** — envelopes stored and delivered as protobuf — [v0.1.1-alpha](../../tree/v0.1.1-alpha) — done
 - **websocket-delivery** — messages pushed in the client's wire format — [#20](../../issues/20) — done
@@ -60,6 +57,9 @@ Nothing queued.
 
 - **cdsi-user-status** — getUserStatus reaches the CDSI service — [#23](../../issues/23) — blocked: architecture decision needed
 - **sbom** — signed SBOM per artifact and a licence check on every PR — [#148](../../issues/148) — open
+- **phone-verification** — Twilio codes that complete a verification — no issue yet — open
+- **fido2-webauthn** — hardware-key login that completes — no issue yet — open
+- **multi-device** — credentials for linked devices — no issue yet — open
 - **secure-value-recovery** — accepted credentials and persistent recovery values — no issue yet — open
 - **desktop-client** — bounded event delivery to the GUI — [#67](../../issues/67) — blocked: scope decision needed
 - **call-signaling** — call signals relayed between devices — no issue yet — open

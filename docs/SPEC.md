@@ -22,12 +22,12 @@ Signal clients consume its REST and WebSocket APIs and a small part of its gRPC 
 | Feature | Status | Requirements | Detail |
 |---|---|---|---|
 | account-registration | shipped | A verified session or a recovery password authorizes account creation. Registration returns the account identifiers. An account can set a registration lock, and registering a locked number without it answers 423. The primary device can move the account to a new number. | docs/verification/ |
-| phone-verification | shipped | Codes are delivered through a pluggable transport. The transports a configuration can select are Twilio and a development stub. A captcha challenge gates every code request after the first when a provider is configured. Requesting a code for a verified session returns 409. | docs/verification/ |
+| phone-verification | planned | Codes are delivered through a pluggable transport. The transports a configuration can select are Twilio and a development stub. Codes sent by Twilio Verify do not complete a verification yet; the development stub does. A captcha challenge gates every code request after the first when a provider is configured. Requesting a code for a verified session returns 409. | docs/verification/ |
 | authentication | shipped | Every device authenticates with Basic auth. Credential-bearing path segments are redacted from the access log. | docs/auth/ |
-| fido2-webauthn | shipped | WebAuthn ceremonies register and verify hardware keys. Built only under the `fido2` build tag and served when `fido2.enabled` is set. Registered credentials are held in memory. | docs/auth/ |
-| multi-device | shipped | Devices are linked through provisioning sockets. Each device authenticates on its own. | docs/api/ |
+| fido2-webauthn | planned | WebAuthn ceremonies register and verify hardware keys. The login ceremony does not complete yet. Built only under the `fido2` build tag and served when `fido2.enabled` is set. Registered credentials are held in memory. | docs/auth/ |
+| multi-device | planned | Devices are linked through provisioning sockets. Each device authenticates on its own. A linked device is not given its credentials yet, so only the primary device can sign in. | docs/api/ |
 | prekey-distribution | shipped | EC, signed and KEM pre-keys are stored per device. One-time pre-keys are consumed atomically. | docs/api/ |
-| messaging | shipped | Messages are stored and delivered as serialized `textsecure.Envelope` protobufs. Multi-recipient payloads are cached. | docs/messaging/ |
+| messaging | shipped | Messages are stored and delivered as serialized `textsecure.Envelope` protobufs. Multi-recipient payloads are cached once when the Redis cache is configured. | docs/messaging/ |
 | websocket-delivery | shipped | Messages are pushed in real time over the WebSocket. The socket carries keepalive and provisioning. | docs/api/ |
 | profiles | shipped | Profiles are versioned. zkgroup profile-key credentials are issued when `zkConfig.serverSecret` is set. Avatars upload through signed forms when a CDN is configured. | docs/api/ |
 | usernames | shipped | Accounts reserve and confirm usernames. Username links resolve to an account. | docs/api/ |
@@ -41,7 +41,7 @@ Signal clients consume its REST and WebSocket APIs and a small part of its gRPC 
 | contact-discovery | shipped | Contact lookup is served by the `cdsi` binary, fed by signald's directory. signald issues the credentials that `cdsi` accepts. Enclave attestation is simulated in software. | docs/services/ |
 | key-transparency | planned | The `key-transparency` binary serves search and monitor proofs over gRPC. Account changes are appended to a persistent log. signald reaches it as a client. | docs/services/ |
 | pluggable-storage | shipped | `storage.backend` selects memory, file, Postgres or qrdb. Production mode accepts only Postgres and file. Postgres runs embedded migrations at startup. The server's qrdb backend runs on an in-process store and does not persist. | docs/storage/ |
-| cache | shipped | `cache.backend` selects Redis or in-process memory. The cache carries multi-recipient payloads, WebSocket wake-up notices and worker leases. | docs/storage/ |
+| cache | shipped | `cache.backend` selects Redis or in-process memory. The cache carries multi-recipient payloads (Redis only), WebSocket wake-up notices and worker leases. | docs/storage/ |
 | rate-limiting | shipped | Per-action limits are enforced from a rate-limit registry. Registrations are limited per IP and per number prefix. Message sends over the limit are challenged or blocked. Each instance keeps its own counters. | docs/api/ |
 | background-workers | shipped | Scheduled workers run under leases. With the Redis cache only one instance runs each job. The workers cover expired accounts, devices, messages and keys, and idle-device notices. | docs/workers/ |
 | secrets-management | shipped | Configuration secrets are sealed into protected memory as the file is decoded and wiped at shutdown. Values are taken literally. The resolvers for `scheme://` URIs, environment references and the `auto` sentinel are a library the binaries do not call. | docs/configuration/ |
