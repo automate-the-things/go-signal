@@ -364,7 +364,8 @@ test: ## Run unit tests with coverage
 INTEGRATION_SERVICES := signal-server signal-cli integration
 
 # In compatibility mode Compose looks up <project>_<service>, not the tags built here.
-integration-test: export COMPOSE_COMPATIBILITY := false
+# override: a value on the command line, or handed down by an outer make, would win otherwise.
+integration-test: override export COMPOSE_COMPATIBILITY := false
 
 integration-test: test-tls ## Run integration tests
 ifdef SIGNAL_SERVER_URL
