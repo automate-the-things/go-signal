@@ -480,7 +480,11 @@ jobs:
       # the module with -race and applies this repo's own coverage gate. Both
       # are needed: COVERAGE_EXCLUDE_PATTERN removes /cmd/ from the coverage
       # set, so make test is what exercises the cmd packages.
+      # The runner has Docker with the compose and buildx plugins, as the
+      # Integration job's does, so the bake plan's smoke test must not skip.
       - name: Run unit tests
+        env:
+          INTEGRATION_SMOKE_REQUIRED: '1'
         run: make test
 
       # The coverage gate is `make coverage`, not a threshold re-derived here
