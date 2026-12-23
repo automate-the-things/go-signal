@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // stubDocker stands in for docker. It logs every call, its arguments each ended by a unit separator, and refuses one that is not the call of the same number in the file want. `compose config` prints the file config, which stands for the configuration Compose resolves; bake stores what it reads. The call whose number is in the file fail exits with 7.
@@ -267,6 +269,23 @@ func TestIntegrationRejectsAConfiguration(t *testing.T) {
 				t.Errorf("the message does not have %q:\n%s", tc.want, run.output)
 			}
 		})
+	}
+}
+
+// TestIntegrationWorkflowRunsOnParserChanges asserts a push that changes only the configuration parser runs the integration workflow.
+func TestIntegrationWorkflowRunsOnParserChanges(t *testing.T) {
+	t.Parallel()
+
+	var workflow struct {
+		On struct {
+			Push struct{ Paths []string }
+		} `yaml:"on"`
+	}
+	if err := yaml.Unmarshal([]byte(readFile(t, filepath.Join(repoRoot, ".github", "workflows"), "integration.yml")), &workflow); err != nil {
+		t.Fatalf("decode the workflow: %v", err)
+	}
+	if paths := workflow.On.Push.Paths; !slices.Contains(paths, "tools/composeconfig/**") {
+		t.Errorf("the push paths %q do not have the parser", paths)
 	}
 }
 
