@@ -590,9 +590,9 @@ func TestEmbeddedKVStore_TextIndexDefinitionDoesNotSurviveRestart(t *testing.T) 
 	store.stg = nil
 
 	reopened := openEmbedded(t, dir)
-	exists, err := reopened.hasIndex("messages.Timestamp")
+	names, err := reopened.engine.Lookup(context.Background(), index.IndexListRequest{})
 	require.NoError(t, err)
-	assert.False(t, exists)
+	assert.Empty(t, names)
 }
 
 // TestEngineKVStoreAdapter_RegisterEntityIndexes_ConcurrentWithDeletes
@@ -791,6 +791,196 @@ func TestEngineKVStoreAdapter_RegisterEntityIndexes_NumericFaultAfterClear(t *te
 	}
 	t.Logf("%d fault points refused the registration", failures)
 	assert.GreaterOrEqual(t, failures, 2, "a fault after the index clear was never reached")
+}
+
+func requireAlreadyExists(t *testing.T, err error, name string) {
+	t.Helper()
+	var conflict *signalerrors.SignalError
+	require.ErrorAs(t, err, &conflict)
+	assert.Equal(t, signalerrors.ErrAlreadyExists, conflict.Code)
+	assert.Contains(t, conflict.Message, name)
+}
+
+// TestEngineKVStoreAdapter_RegisterEntityIndexes_ChangedDefinitionIsRefused
+// registers a unique index again with one property changed. The original keeps
+// answering and refusing duplicates, and an index listed before the changed
+// one is not registered.
+func TestEngineKVStoreAdapter_RegisterEntityIndexes_ChangedDefinitionIsRefused(t *testing.T) {
+	ctx := context.Background()
+	numeric := kvstore.EntityIndex{FieldName: "A", JSONFieldName: "a", Unique: true, Numeric: true}
+	text := kvstore.EntityIndex{FieldName: "A", JSONFieldName: "a", Unique: true}
+	compound := kvstore.EntityIndex{FieldNames: []string{"A", "B"}, JSONFieldNames: []string{"a", "b"}, Unique: true}
+
+	for _, tc := range []struct {
+		name     string
+		original kvstore.EntityIndex
+		change   func(*kvstore.EntityIndex)
+	}{
+		{"numeric JSON field", numeric, func(i *kvstore.EntityIndex) { i.JSONFieldName = "b" }},
+		{"numeric unique", numeric, func(i *kvstore.EntityIndex) { i.Unique = false }},
+		{"numeric sparse", numeric, func(i *kvstore.EntityIndex) { i.Sparse = true }},
+		{"numeric case sensitivity", numeric, func(i *kvstore.EntityIndex) { i.CaseSensitive = true }},
+		{"numeric prefix", numeric, func(i *kvstore.EntityIndex) { i.KeyPrefix = "other/" }},
+		{"text over numeric", numeric, func(i *kvstore.EntityIndex) { i.Numeric = false }},
+		{"numeric over text", text, func(i *kvstore.EntityIndex) { i.Numeric = true }},
+		{"text JSON field", text, func(i *kvstore.EntityIndex) { i.JSONFieldName = "b" }},
+		{"text unique", text, func(i *kvstore.EntityIndex) { i.Unique = false }},
+		{"text sparse", text, func(i *kvstore.EntityIndex) { i.Sparse = true }},
+		{"text case sensitivity", text, func(i *kvstore.EntityIndex) { i.CaseSensitive = true }},
+		{"text prefix", text, func(i *kvstore.EntityIndex) { i.KeyPrefix = "other/" }},
+		{"compound JSON fields", compound, func(i *kvstore.EntityIndex) { i.JSONFieldNames = []string{"b", "a"} }},
+		{"compound unique", compound, func(i *kvstore.EntityIndex) { i.Unique = false }},
+		{"compound sparse", compound, func(i *kvstore.EntityIndex) { i.Sparse = true }},
+		{"single field over compound", compound, func(i *kvstore.EntityIndex) {
+			*i = kvstore.EntityIndex{FieldName: "A_B", JSONFieldName: "a", Unique: true}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestAdapter(t)
+			require.NoError(t, a.Put(ctx, "things/1", []byte(`{"a":9,"b":5}`)))
+			require.NoError(t, a.RegisterEntityIndexes("things", []kvstore.EntityIndex{tc.original}))
+
+			changed := tc.original
+			tc.change(&changed)
+			added := kvstore.EntityIndex{FieldName: "Added", JSONFieldName: "a", Numeric: true}
+			name, _ := defineIndex("things", tc.original)
+			requireAlreadyExists(t, a.RegisterEntityIndexes("things", []kvstore.EntityIndex{added, changed}), name)
+
+			names, err := a.engine.Lookup(ctx, index.IndexListRequest{})
+			require.NoError(t, err)
+			assert.Equal(t, []string{name}, names)
+
+			require.NoError(t, a.Put(ctx, "things/2", []byte(`{"a":10,"b":5}`)))
+			require.Error(t, a.Put(ctx, "things/3", []byte(`{"a":9,"b":5}`)), "the index is no longer unique")
+			var keys [][]byte
+			if tc.original.IsCompound() {
+				keys, err = a.QueryCompoundIndex(ctx, name, [][]byte{[]byte("9"), []byte("5")})
+			} else {
+				keys, err = a.QueryIndex(ctx, name, []byte("9"))
+			}
+			require.NoError(t, err)
+			assert.Equal(t, [][]byte{[]byte("things/1")}, keys)
+		})
+	}
+}
+
+// TestEngineKVStoreAdapter_RegisterEntityIndexes_SameDefinitionIsANoOp
+// repeats a registration while every storage read fails, so a repeat that
+// touches an index fails.
+func TestEngineKVStoreAdapter_RegisterEntityIndexes_SameDefinitionIsANoOp(t *testing.T) {
+	stg := &countingStorage{MemoryStorage: memory.NewStorage(), n: math.MaxInt32, ferr: errors.New("io: disk failure")}
+	t.Cleanup(func() { _ = stg.MemoryStorage.Close() })
+	a := &engineKVStoreAdapter{stg: stg, engine: engine.NewKVEngine(stg)}
+	unique := kvstore.EntityIndex{FieldName: "Unique", JSONFieldName: "timestamp", Unique: true, Numeric: true}
+	indexes := append([]kvstore.EntityIndex{unique, unique}, raceIndexes...)
+	putTimestamp(t, a, "1", 9)
+	require.NoError(t, a.RegisterEntityIndexes("messages", indexes))
+
+	stg.n = stg.cnt.Load()
+	require.NoError(t, a.RegisterEntityIndexes("messages", indexes))
+	for _, idx := range indexes {
+		require.NoError(t, a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{idx}))
+	}
+
+	stg.n = math.MaxInt32
+	assert.Equal(t, []string{"messages/1"}, scannedKeys(t, a, nil, nil))
+	require.Error(t, a.Put(context.Background(), "messages/2", []byte(`{"timestamp":9}`)))
+}
+
+// TestEngineKVStoreAdapter_RegisterEntityIndexes_ConflictWithinOneCall lists
+// one name as numeric and as text. Nothing is registered, so either
+// definition can be registered afterwards.
+func TestEngineKVStoreAdapter_RegisterEntityIndexes_ConflictWithinOneCall(t *testing.T) {
+	ctx := context.Background()
+	text := timestampIndex
+	text.Numeric = false
+	for _, order := range [][]kvstore.EntityIndex{{timestampIndex, text}, {text, timestampIndex}} {
+		for _, retry := range order {
+			a := newTestAdapter(t)
+			putTimestamp(t, a, "1", 9)
+			putTimestamp(t, a, "2", 100)
+			requireAlreadyExists(t, a.RegisterEntityIndexes("messages", order), "messages.Timestamp")
+			names, err := a.engine.Lookup(ctx, index.IndexListRequest{})
+			require.NoError(t, err)
+			assert.Empty(t, names)
+
+			require.NoError(t, a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{retry}))
+			inOrder := "messages/2" // "100" < "50" < "9" as text
+			if retry.Numeric {
+				inOrder = "messages/1"
+			}
+			assert.Equal(t, []string{inOrder}, scannedKeys(t, a, nil, []byte("50")))
+		}
+	}
+}
+
+// TestEngineKVStoreAdapter_RegisterEntityIndexes_FailureRecordsNoDefinition
+// follows a failed registration with one that defines the same names
+// differently.
+func TestEngineKVStoreAdapter_RegisterEntityIndexes_FailureRecordsNoDefinition(t *testing.T) {
+	a := newTestAdapter(t)
+	putTimestamp(t, a, "1", 9)
+	putTimestamp(t, a, "2", 9)
+	text := kvstore.EntityIndex{FieldName: "Text", JSONFieldName: "timestamp", Unique: true}
+	require.Error(t, a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{timestampIndex, text}))
+
+	asText := timestampIndex
+	asText.Numeric = false
+	text.Unique = false
+	require.NoError(t, a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{asText, text}))
+	assert.ElementsMatch(t, []string{"messages/1", "messages/2"}, scannedKeys(t, a, nil, nil))
+}
+
+// TestEngineKVStoreAdapter_RegisterEntityIndexes_FailingIsInvisibleToReaders
+// reads through a second adapter while a registration builds indexes and then
+// fails on stored duplicates. No read is answered by an index it rolled back.
+func TestEngineKVStoreAdapter_RegisterEntityIndexes_FailingIsInvisibleToReaders(t *testing.T) {
+	ctx := context.Background()
+	for _, duplicate := range []kvstore.EntityIndex{
+		{FieldName: "Unique", JSONFieldName: "dup", Unique: true, Numeric: true},
+		{FieldName: "Unique", JSONFieldName: "dup", Unique: true},
+	} {
+		for range 20 {
+			a := newTestAdapter(t)
+			b := &engineKVStoreAdapter{stg: a.stg, engine: a.engine}
+			for i := range 50 {
+				require.NoError(t, a.Put(ctx, "messages/"+strconv.Itoa(i), fmt.Appendf(nil, `{"timestamp":%d,"dup":7}`, i)))
+			}
+
+			var wg, reading sync.WaitGroup
+			var done atomic.Bool
+			for _, read := range []func() bool{
+				func() bool {
+					keys, err := b.QueryIndex(ctx, "messages.Timestamp", []byte("7"))
+					return len(keys) > 0 || err != nil
+				},
+				func() bool { _, err := b.ScanIndex(ctx, "messages.Timestamp", nil, nil); return err == nil },
+				func() bool {
+					_, err := b.QueryCompoundIndex(ctx, "messages.Timestamp_Text", [][]byte{[]byte("7"), []byte("7")})
+					return err == nil
+				},
+				func() bool {
+					_, err := b.ScanCompoundIndex(ctx, "messages.Timestamp_Text", [][]byte{[]byte("7")}, nil, []byte("9"))
+					return err == nil
+				},
+			} {
+				reading.Add(1)
+				wg.Go(func() {
+					answered := read()
+					reading.Done()
+					for !done.Load() && !answered {
+						answered = read()
+					}
+					assert.False(t, answered, "a read was answered by a rolled-back index")
+				})
+			}
+			reading.Wait()
+			err := a.RegisterEntityIndexes("messages", append(raceIndexes[:len(raceIndexes):len(raceIndexes)], duplicate))
+			done.Store(true)
+			wg.Wait()
+			require.Error(t, err)
+		}
+	}
 }
 
 // -- engineKVStoreAdapter: QueryIndex --
