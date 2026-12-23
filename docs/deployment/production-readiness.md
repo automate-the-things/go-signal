@@ -1,102 +1,95 @@
 # Production Readiness
 
-> **Status: REFERENCE** · Last verified: 2026-10-09
-> What running go-signal in production requires: the deployment model, the production config gate and the known incomplete areas.
-
-This document lists what is required to run go-signal in production, what the
-fail-closed gate enforces, and which items remain incomplete (and why).
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> What a production deployment of go-signal needs, what the production config gate rejects, which state survives a restart, and what is not implemented.
 
 ## Deployment model
 
-The supported production topology is the **monolithic `signald` binary on the
-PostgreSQL backend with a Redis cache**. The five auxiliary service binaries
-(`cdsi`, `svr2`, `key-transparency`, `registration-service`, `storage-service`)
-exist and build, but the horizontally-split topology is not production-ready —
-see [Remaining work](#remaining-work).
+Run the monolithic `signald` binary on the PostgreSQL storage backend with a Redis cache. The five auxiliary binaries (`cdsi`, `svr2`, `key-transparency`, `registration-service`, `storage-service`) build and run, but the split topology is not production-ready: see [Auxiliary binaries](#auxiliary-binaries).
 
 ### How to deploy
 
-1. Start from the production config template: [`configs/signal-server-prod.yml`](../../configs/signal-server-prod.yml).
-   It sets `mode: production`, which activates the **fail-closed security gate**
-   (`config.validateProduction`). The server refuses to boot if any
-   development/test affordance is present.
-2. Build the production image from the top-level `Dockerfile` (`make
-   docker-build`). It ships **no secrets, config, or TLS certificates** — only
-   the config template as `/etc/signal-server/config.yml.example`. Mount your
-   real config at `/etc/signal-server/config.yml` and TLS certs at the paths it
-   references.
-3. Inject secrets via the `${VAR}` environment references in the config
-   (resolved by `pkg/config/secrets`), or register a `kms://` resolver.
+1. Copy [`configs/signal-server-prod.yml`](../../configs/signal-server-prod.yml). It sets `mode: production`, which activates the [production gate](#production-gate).
+2. Replace every `${VAR}` placeholder in the copy with the real value. `${VAR}` and `kms://` references are not resolved. If a deployment tool renders the file, it must do so before the server starts. Restrict read access to the file, because it holds the secrets.
+3. Build the image from the top-level `Dockerfile` with `make docker-build`. The image contains no config, secrets or TLS certificates, only the template at `/etc/signal-server/config.yml.example`.
+4. Mount the finished config at `/etc/signal-server/config.yml` and the TLS files at the paths the config names.
 
-For a zero-dependency local demo use `Dockerfile.dev` (`make docker-build-dev` /
-`make docker-run`), which bakes the in-memory test config. **Never deploy the
-dev image.**
+Environment variables and flags set listen and remote addresses only. No secret can be set that way. See [layered bind addresses](../layered-bind-addresses/engineering.md) and [secrets management](../secrets-management/engineering.md).
 
-## What the production gate enforces
+`Dockerfile.dev` (`make docker-build-dev`, `make docker-run`) contains the in-memory test config. Use it for local demos only, never for a deployment.
 
-In `mode: production`, `config.Validate()` aggregates and rejects all of:
+## Production gate
 
-| Check | Rejected because |
+With `mode: production`, `Config.Validate` calls `validateProduction` (`pkg/config/config.go:602`). It reports every violation at once in a `ProductionValidationError`, and the server does not start.
+
+| Rejected | Reason |
 |---|---|
-| `storage.backend` not `postgres`/`file` | memory/qrdb(in-process fake)/dynamodb(unimplemented, falls through to memory) are not durable |
-| `cache.backend` != `redis` | the memory cache breaks multi-instance delivery |
-| `verification.transport` empty/`stub` | the stub only logs codes |
-| `verification.fixedCode` non-empty | a fixed code bypasses verification |
-| `captcha.provider` not `hcaptcha`/`recaptcha` | `test` accepts any token |
-| `zkConfig` disabled or empty `serverSecret` | profile-key credentials downgrade to an insecure HMAC stub |
-| `callingZkConfig.serverSecret` empty or the dev value | hardcoded test secret |
-| `cdn.bucket`, `cdn.region`, `cdn.accessKey` or `cdn.secretKey` empty, or the development placeholder keys | avatar and attachment upload signing would fail |
-| missing `server.tlsCertFile`/`tlsKeyFile` | TLS is mandatory |
-| `server.allowedOrigins` contains `*` | wildcard CORS/WebSocket origins |
-| `limits.messages.bucketSize == 0` | a zero bucket disables the message spam check |
-| `verification.remoteInsecure`, `keyTransparency.remoteInsecure` or `storageService.remoteInsecure` true | plaintext gRPC/HTTP to external services |
+| `storage.backend` other than `postgres` or `file` | `memory` and `qrdb` are in-process only; `dynamodb` is not implemented |
+| `cache.backend` other than `redis` | the memory cache cannot deliver between instances |
+| `verification.transport` empty or `stub` | the stub only logs codes |
+| `verification.fixedCode` set | for integration tests only |
+| `captcha.provider` other than `hcaptcha` or `recaptcha` | the `test` provider is for integration tests only |
+| `zkConfig.enabled` false or `zkConfig.serverSecret` empty | profile-key credentials need the secret |
+| `callingZkConfig.serverSecret` empty or the development value | the development value is public |
+| `cdn.bucket`, `cdn.region`, `cdn.accessKey` or `cdn.secretKey` empty, or the development keys | uploads are signed with them |
+| `server.tlsCertFile` or `server.tlsKeyFile` empty | TLS is mandatory |
+| `server.allowedOrigins` contains `*` | wildcard origins |
+| `limits.messages.bucketSize` is 0 | 0 disables the message spam check |
+| `verification.remoteInsecure`, `keyTransparency.remoteInsecure` or `storageService.remoteInsecure` true | plaintext to a remote service |
 
-Runtime complements:
-- Abuse checkers **fail closed** in production: a missing spam/fraud checker
-  installs `spam.DenyAllChecker`/`DenyAllFraudChecker` (block) instead of the
-  allow-all NoOp (`rest.ServerConfig.IsProduction`).
-- A malformed `zkConfig.serverSecret` is **fatal** in production rather than
-  silently downgrading to the HMAC placeholder.
+The gate checks the config, not the running system. Check the two lists below as well.
 
-## Remaining work
+At run time, production mode also changes two behaviours:
 
-These are **not** code defects in what ships, but features/integrations that are
-incomplete. None can be silently shipped — the production gate or a `501`
-response surfaces each.
+- A missing spam or fraud checker is replaced by `spam.DenyAllChecker` or `spam.DenyAllFraudChecker`, which block, not by the allow-all default (`pkg/api/rest/server.go:268-286`).
+- A malformed `zkConfig.serverSecret` stops startup.
 
-### Requires external credentials / accounts
-- **Verification delivery** — Twilio Verify is wired (`pkg/verification/factory`
-  → `twilio`); production requires real Twilio account/Verify-Service
-  credentials. The gate's message names `smtp` as acceptable, but the factory
-  does not wire it (see [../verification/smtp-gateway.md](../verification/smtp-gateway.md)),
-  so `twilio` is the only transport that works in production.
-- **DeviceCheck** (`/v1/devicecheck/attest|assert`, 501) — needs Apple
-  DeviceCheck credentials and the attestation verification crypto (the latter
-  likely belongs in go-libsignal).
-- **Subscriptions / donations** (`/v1/subscription/*`, `/v1/donation/*`, 501) —
-  need Stripe integration and badge-receipt credential crypto.
+## What survives a restart
 
-### Requires further implementation
-- **Key transparency** — `pkg/keytransparency/manager.go` sends a placeholder
-  ACI identity key in its request until the real mapping is wired, so
-  search/monitor are not bound to the real account.
-- **Real qrdb cluster transport** — `cmd/signald` uses an in-process
-  `FakeKVStore` for the `qrdb` backend; a real cluster transport is a separate
-  wire-up. Until then, **postgres is the production backend**.
-- **DynamoDB backend** — advertised in config but unimplemented (selecting it
-  is rejected by the production gate).
-- **Aux-binary persistence** — `svr2`, `storage-service`, and
-  `registration-service` can select qrdb/postgres stores; `cdsi` and
-  `key-transparency` are memory-only and need persistent `Directory` /
-  `ResumeTokenStore` / `Log` implementations before the service-split topology
-  is production-ready.
+`storage.backend` selects the stores for accounts, keys, messages, profiles, usernames, recovery passwords, remote config, scheduled jobs, storage-service manifests and, when enabled, backups (`cmd/signald/start.go:368-460`).
 
-### Dependency / environment
-- **go-qrdb DAO secondary-index rebuild** — the DAO store does not rebuild the
-  `Settings` secondary index on reopen, so credentials saved in one process
-  aren't found cross-process. This blocks the CLI end-to-end integration tests
-  and must be fixed in the go-qrdb dependency. (Stated from the project's
-  records; not re-checked against go-qrdb.)
-- **Java-parity test suite** — the `TestSignalCLI_*` wire-compat tests under
-  `test/` need a built `signal-cli` plus a JDK, provisioned in the
-  devcontainer/CI.
+| Backend | State |
+|---|---|
+| `postgres` | persistent; the schema is migrated at startup |
+| `file` | persistent in `storage.file.dataDir`, for one instance |
+| `qrdb` | in-memory: the stores run over an in-process `FakeKVStore`; no cluster transport is implemented |
+| `memory`, `dynamodb` or any other value | in-memory; there is no DynamoDB implementation |
+
+The following state is in-memory in `signald` on **every** backend, `postgres` included. It is lost on restart and not shared between instances:
+
+- FIDO2 credentials and sessions (`cmd/signald/start_fido2.go:60`)
+- device provisioning (`cmd/signald/start.go:698`)
+- verification sessions, when registration runs embedded (`cmd/signald/start.go:736`)
+- captcha sessions (`cmd/signald/start.go:748`)
+- rate-limit buckets, and the spam and fraud counters
+
+Attachments are written to `attachments.storageDir` on the local filesystem, unless an external TUS server is configured. With an empty `storageDir` uploads are discarded.
+
+## Readiness probe
+
+`GET /readyz` on the [health sidecar](../health-metrics-sidecar/engineering.md) of `signald` checks the cache and, when they are configured as remote, the key-transparency and registration-service connections. It does not check the storage backend.
+
+## Auxiliary binaries
+
+| Binary | State |
+|---|---|
+| `registration-service` | `postgres`, else in-memory (`cmd/registration-service/start.go:103-126`) |
+| `storage-service` | `postgres`, else in-memory (`cmd/storage-service/start.go:92-115`) |
+| `svr2` | in-memory on every backend; `qrdb` selects the in-process `FakeKVStore` (`cmd/svr2/start.go:143-147`) |
+| `cdsi` | in-memory directory and resume tokens (`cmd/cdsi/start.go:66-88`) |
+| `key-transparency` | placeholder; not implemented |
+
+`signald` does not call `svr2`: it does not read `svr2.remoteUrl`.
+
+## Not implemented
+
+| Area | Behaviour |
+|---|---|
+| DeviceCheck, `/v1/devicecheck/*` | `501` |
+| Subscriptions, `/v1/subscription/*`, and donations, `/v1/donation/*` | `501` |
+| SVR credentials | placeholder; not implemented |
+| Key transparency | placeholder; not implemented |
+| `smtp` verification transport | the gate accepts the value, but startup then fails, because the transport is not wired; `twilio` is the only other transport production mode can start with (see [the SMTP gateway transport](../phone-verification/engineering.md#smtp-gateway-transport)) |
+| `pubsub` call-quality survey backend | startup fails |
+
+**Phone verification with Twilio does not complete yet.** `signald` starts with `transport: twilio` and Twilio sends a code, but submitting that code does not verify the session. New accounts therefore cannot register in production mode. `twilio` needs a Twilio account and a Verify service.

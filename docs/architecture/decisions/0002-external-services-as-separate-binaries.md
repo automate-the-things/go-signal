@@ -1,10 +1,9 @@
 # ADR-0002: External Signal services as separate binaries
 
-> **Status: REFERENCE** · Last verified: 2026-10-09
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Decision record, corrected to the as-built service boundaries.
 
 - **Status**: accepted
-- **Author**: go-signal team
 
 ## Context
 
@@ -25,17 +24,17 @@ cmd/key-transparency/        key-transparency queries
 
 Each has a Dockerfile in `deploy/` and a `make build-*` target. Shared code (config loading, cache, proto files, inter-service auth in `pkg/extservice/common`) lives in shared `pkg/` packages.
 
-signald does not require the other binaries. Each integration is optional: with `verification.remoteAddr`, `storageService.remoteUrl`, `keyTransparency.remoteAddr` or `svr2.remoteUrl` unset, signald runs the registration engine and key-transparency manager in process and serves the storage endpoints itself.
+signald does not require the other binaries. Each integration is optional: with `verification.remoteAddr` unset signald runs the registration engine in process, with `storageService.remoteUrl` unset it serves the storage endpoints itself, and with `keyTransparency.remoteAddr` unset its key-transparency endpoints return stub responses.
 
 The wire protocols differ per service:
 
 | Service | Protocol |
 |---|---|
 | `registration-service`, `key-transparency` | gRPC from signald |
-| `svr2`, `cdsi` | Noise NKhfs WebSocket from clients; HMAC-authenticated admin HTTP (svr2) and gRPC to signald's `DirectoryService` (cdsi) |
-| `storage-service` | JSON over HTTPS with HMAC Basic auth |
+| `svr2`, `cdsi` | Noise NKhfs WebSocket from clients; an HMAC-authenticated delete endpoint over HTTP (svr2) and gRPC to signald's `DirectoryService` (cdsi) |
+| `storage-service` | JSON over HTTP with HMAC Basic auth |
 
-TLS and mTLS between services are optional, configured through `pkg/extservice/common.TLSConfig`.
+gRPC channels between services use TLS unless the matching `remoteInsecure` or `signaldDirectoryInsecure` key is set. mTLS is not configurable: `pkg/extservice/common.TLSConfig` supports it, but no binary uses it.
 
 ## Alternatives considered
 
@@ -45,7 +44,7 @@ TLS and mTLS between services are optional, configured through `pkg/extservice/c
 
 ## Consequences
 
-- More moving parts per environment. `make dev` starts only signald; `deploy/docker-compose.yml` starts every service.
+- More moving parts per environment. `make dev` starts only signald; `deploy/docker-compose.yml` defines every service.
 - Shared code must stay reusable; binary-specific logic belongs in that binary's `cmd/` or a binary-specific `pkg/` package.
 - Service boundaries allow independent deployment and scaling.
 

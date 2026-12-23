@@ -1,6 +1,6 @@
 # Package Map
 
-> **Status: REFERENCE** · Last verified: 2026-10-09
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Every top-level directory under `cmd/`, `pkg/`, `internal/`, `sdk/`, `frontend/`, `deploy/` and `test/`, with its role.
 
 [overview.md](overview.md) explains how the layers fit together.
@@ -23,7 +23,7 @@ See [topology.md](topology.md) for how the binaries relate.
 
 | Package | Description |
 |---------|-------------|
-| `pkg/api/rest/` | REST handlers, middleware, web-UI routes and the SPA catch-all |
+| `pkg/api/rest/` | REST handlers, middleware and the SPA catch-all; web-UI handlers that `signald` does not mount |
 | `pkg/api/grpc/` | gRPC server, interceptors, protos and generated code, service implementations |
 | `pkg/api/websocket/` | HTTP upgrade handlers for the messaging and provisioning WebSockets |
 | `pkg/websocket/` | WebSocket `SessionManager` and the `wsproto` envelopes |
@@ -45,20 +45,20 @@ See [topology.md](topology.md) for how the binaries relate.
 | `pkg/calling/` | Call signaling, TURN provider, quality surveys |
 | `pkg/captcha/` | Challenge and CAPTCHA verification for rate-limit relief |
 | `pkg/certificates/` | Delivery certificates and group credentials |
-| `pkg/devicecheck/` | Device checks (`apple/`) |
+| `pkg/devicecheck/` | Apple App Attest verification (`apple/`); not wired into any binary |
 | `pkg/devices/` | Device provisioning and linking |
 | `pkg/directory/` | Contact-discovery account directory |
 | `pkg/fido2/` | WebAuthn/FIDO2 (build tag `fido2`) |
-| `pkg/groups/` | Groups v2 types and storage interfaces |
+| `pkg/groups/` | Groups v2 types, manager and storage interface; not wired into any binary |
 | `pkg/keys/` | Pre-key types, validation and stores |
 | `pkg/keytransparency/` | Key-transparency manager (plus `server/`) |
-| `pkg/messages/` | Message types, queue, persister, multi-recipient cache, reports |
+| `pkg/messages/` | Message types, manager, stores and multi-recipient cache; also a cache queue, a persister and a report store that no binary constructs |
 | `pkg/profiles/` | Profiles |
 | `pkg/push/` | Push notification delivery |
 | `pkg/registration/` | Registration: `core/`, `sessionshim/`, `recoverypassword/` |
 | `pkg/remoteconfig/` | Dynamic feature flags |
 | `pkg/securestorage/` | Encrypted manifest storage |
-| `pkg/securevaluerecovery/` | SVR credentials |
+| `pkg/securevaluerecovery/` | SVR credential endpoint logic; issuing usable credentials is not implemented |
 | `pkg/spam/` | Spam and registration-fraud checks |
 | `pkg/stickers/` | Sticker packs |
 | `pkg/usernames/` | Username reservation, confirmation and links |
@@ -69,25 +69,26 @@ See [topology.md](topology.md) for how the binaries relate.
 | Package | Description |
 |---------|-------------|
 | `pkg/cdsi/` | Contact-discovery server state machine |
-| `pkg/svr2/` | SVR server state machine and storage |
-| `pkg/attestation/` | Pluggable enclave attestation |
-| `pkg/extservice/` | Chat-server clients for the external services (`common/`, `registration/`, `keytransparency/`, `storage/`, `svr/`) |
+| `pkg/svr2/` | SVR server state machine; its stores are in memory only |
+| `pkg/attestation/` | Attestation: a software attester, and a TPM attester that needs an injected TPM (the binaries supply none) |
+| `pkg/extservice/` | Chat-server clients for the external services (`common/`, `registration/`, `keytransparency/`, `storage/`, `svr/`); the last two are not wired into any binary |
 
 ## Infrastructure
 
 | Package | Description |
 |---------|-------------|
-| `pkg/audit/` | Structured audit-event sink |
+| `pkg/audit/` | Structured audit events, written to the process log |
 | `pkg/cache/` | Cache client interface (`redis/`, `memory/`) |
 | `pkg/config/` | YAML configuration loading and validation (`secrets/` holds the secret types and resolvers) |
 | `pkg/errors/` | Shared typed errors |
 | `pkg/health/` | `/healthz` and `/readyz` probes |
 | `pkg/jobs/` | Scheduled-jobs subsystem |
-| `pkg/limits/` | Token-bucket rate limiting |
-| `pkg/metrics/` | Prometheus instrumentation |
-| `pkg/storage/` | Domain store implementations: `memory/`, `postgres/`, `qrdb/`, `blob/` |
+| `pkg/limits/` | Token-bucket rate limiting, counted per process; the Redis limiter is not wired |
+| `pkg/metrics/` | Prometheus registry and `/metrics` handler; the request middleware is not wired |
+| `pkg/securemem/` | Locked-memory budget for protected secrets |
+| `pkg/storage/` | Domain store implementations: `memory/`, `postgres/`, `qrdb/`, and `blob/` for backup objects and S3 upload policies |
 | `pkg/store/` | `KVClient` interface and memory, file and failing implementations |
-| `pkg/tracing/` | Request-ID and W3C `traceparent` propagation |
+| `pkg/tracing/` | W3C `traceparent` middleware and span recorder; not wired into any binary |
 | `pkg/version/` | Semantic version parsing and comparison |
 | `pkg/workers/` | Background worker framework |
 
@@ -107,7 +108,7 @@ See [topology.md](topology.md) for how the binaries relate.
 |---------|-------------|
 | `deploy/` | Dockerfiles, `docker-compose.yml`, `k8s/` manifests |
 | `test/integration/` | Integration tests (`api/`, `cli/`, `storage/`, `mocks/`) |
-| `test/performance/` | Benchmark documentation |
+| `test/performance/` | Benchmarks |
 | `test/tls/` | Test TLS generator (`generate-certs.sh`); `make test-tls` writes the CA and server certificate here, uncommitted |
 | `test/signal-cli/` | signal-cli test harness |
 | `test/build/` | Security and coverage gate tests |

@@ -1,34 +1,53 @@
-# Kubernetes manifests — go-signal full topology
+# Kubernetes manifests
 
-These manifests deploy the 6-binary Phase 4 architecture:
-
-| Binary | Resource | Internal port | External? |
-|---|---|---|---|
-| signald | `signald` Deployment + Service | 8080 (REST), 8443 (gRPC) | yes — only public entry |
-| registration-service | `registration-service` Deployment + Service | 8090 (gRPC) | no |
-| svr2 | `svr2` Deployment + Service | 8091 (admin HTTP), 8092 (WS) | WS via ingress |
-| cdsi | `cdsi` Deployment + Service | 8094 (WS) | WS via ingress |
-| storage-service | `storage-service` Deployment + Service | 8096 (HTTP) | no |
-| key-transparency | `key-transparency` Deployment + Service | 8098 (gRPC) | no |
-
-Shared:
-
-- `postgres` StatefulSet — production storage backend.
-- `redis` Deployment — WebSocket session clustering + rate limits.
-
-Trust-anchor secrets (`signal-shared-secrets`) carry the HMAC keys
-the chat-server uses to mint per-service credentials. Rotate them
-together: every binary that validates inbound credentials reads from
-the same key.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> Kustomize skeleton for the six go-signal server binaries, PostgreSQL and Redis. It is incomplete: the operator must add the parts listed below before any go-signal pod starts.
 
 ```sh
 kubectl apply -k deploy/k8s/
 ```
 
-## What's intentionally not here yet
+Everything goes into the `signal` namespace.
 
-- mTLS cert material — placeholder; production deployments wire
-  cert-manager + a private PKI before flipping `RemoteInsecure: false`.
-- Horizontal pod autoscalers + pod disruption budgets — added with
-  Phase 5 production-readiness.
-- Ingress / Service mesh — operator-specific.
+## Workloads
+
+| Workload | Replicas | Container ports |
+|---|---|---|
+| `signald` | 2 | 8080 (REST), 8443 (gRPC) |
+| `registration-service` | 1 | 8090 (gRPC) |
+| `svr2` | 1 | 8091 (admin HTTP), 8092 (WebSocket) |
+| `cdsi` | 1 | 8094 (WebSocket) |
+| `storage-service` | 1 | 8096 (HTTP) |
+| `key-transparency` | 1 | 8098 (gRPC) |
+| `postgres` StatefulSet | 1 | 5432, 10Gi volume |
+| `redis` | 1 | 6379 |
+
+`signald`, `registration-service` and `key-transparency` also serve health and metrics on port 8099 by default. The manifests do not declare that port, and only `postgres` and `redis` have readiness probes.
+
+Every Service is cluster-internal. There is no Ingress, so nothing is reachable from outside the cluster.
+
+- **PostgreSQL** is a single instance without replication or backup. Use a managed or replicated database in production.
+- **Redis** carries WebSocket wake-ups between `signald` replicas, the shared multi-recipient payloads and the worker leases. It does not hold rate limits: those are per process.
+
+## What the operator must add
+
+- **A config file for every binary.** No manifest mounts one, and a binary exits without it. Mount it, and pass its path with `args: ["start", "--config", "<path>"]`. Each file needs `server.httpListen` or `server.grpcListen`, and `storage.backend`, including for the auxiliary binaries.
+- **All settings other than addresses, in that file.** The binaries read only [the address keys](../../docs/layered-bind-addresses/engineering.md#keys) from the environment. The other `SIGNAL_*` variables in the manifests have no effect, including the storage and cache backend, the PostgreSQL URL, the verification transport, the attestation mode, `SIGNAL_CDSI_SIGNALDDIRECTORYADDR`, every `*_SHAREDSECRET` and every `*_REMOTEINSECURE`.
+- **Images.** The manifests name `go-signal-<binary>:dev`. `docker compose -f deploy/docker-compose.yml build` builds images with those tags. The cluster must be able to pull them.
+- **Secrets.** `secrets.yaml` contains `CHANGE-ME` placeholders. Replace all of them.
+- **TLS** for the server and between the services.
+- **Ingress**, autoscaling and pod disruption budgets.
+
+## Shared secrets
+
+A shared secret must have the same value in the config of both sides:
+
+| Key | Validated by | Also read by |
+|---|---|---|
+| `storageService.sharedSecret` | `storage-service` | `signald` |
+| `cdsi.sharedSecret` | `cdsi` | `signald` |
+| `svr2.sharedSecret` | `svr2` | none |
+
+`storage-service`, `cdsi` and `svr2` do not start without theirs.
+
+What each binary keeps in memory is in [production readiness](../../docs/deployment/production-readiness.md).

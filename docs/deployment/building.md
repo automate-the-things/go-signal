@@ -1,9 +1,9 @@
 # Building
 
-> **Status: REFERENCE** · Last verified: 2026-10-09
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Make targets, build tags, version injection and dependency handling for building go-signal.
 
-go-signal produces the `signald` server and the `signal` CLI (`./cmd/signal`), plus five auxiliary service binaries (see [../architecture/topology.md](../architecture/topology.md)). The module is `github.com/jeremyhahn/go-signal` and requires Go 1.27.3. The build is pure Go and sets `CGO_ENABLED=0` in the container images.
+go-signal produces the `signald` server and the `signal` CLI (`./cmd/signal`), plus five auxiliary service binaries (see [../architecture/topology.md](../architecture/topology.md)). The module is `github.com/jeremyhahn/go-signal` and needs the Go version in `go.mod`. The build is pure Go and sets `CGO_ENABLED=0` in the container images.
 
 ## Build Commands
 
@@ -14,6 +14,8 @@ make build                      # signald and the signal CLI
 make build-server               # signald only
 make build-cli                  # signal CLI only
 make build-all                  # frontend, then signald and the CLI
+make build-frontend             # web frontend, copied into internal/frontend/dist/
+make build-desktop              # Wails desktop client
 make build-services             # cdsi, svr2, key-transparency, registration-service, storage-service
 make build-cdsi                 # a single auxiliary service (also build-svr2, build-key-transparency,
                                 # build-registration-service, build-storage-service)
@@ -27,8 +29,9 @@ Tags are assembled from feature switches and passed to the compiler with `-tags`
 | Tag | Package | Description | Make switch |
 |---|---|---|---|
 | `fido2` | `pkg/fido2/` | WebAuthn/FIDO2 authentication | `WITH_FIDO2` (default 1) |
-| `smtp` | `pkg/verification/smtp/` | SMTP verification transport | `WITH_SMTP` (default 0) |
+| `smtp` | `pkg/verification/smtp/` | SMTP transport package; no binary can select it (see [the SMTP gateway transport](../phone-verification/engineering.md#smtp-gateway-transport)) | `WITH_SMTP` (default 0) |
 | `desktop`, `codec_json` | desktop client | Wails desktop build | `WITH_DESKTOP` (default 1) |
+| `qrdb_fts` | go-qrdb | full-text search in go-qrdb | `WITH_FTS` (default 1) |
 
 ```bash
 WITH_SMTP=1 make build          # adds the smtp tag
@@ -39,7 +42,7 @@ The `fido2` tag needs no system library; the container images build with it and 
 
 ## Version Injection
 
-The build injects three variables into the binary through `-ldflags`:
+The Makefile builds inject three variables through `-ldflags`:
 
 | Variable | Source |
 |---|---|
@@ -47,11 +50,11 @@ The build injects three variables into the binary through `-ldflags`:
 | `main.gitCommit` | `git rev-parse --short HEAD` |
 | `main.buildDate` | UTC timestamp at build time |
 
-The values are reported by `signald version`.
+`signald version` reports them. The Dockerfiles do not inject them, so binaries in the images report the defaults.
 
 ## Development
 
-`make dev` runs `go run ./cmd/signald/ start` without producing a binary. `make dev-web` starts the Vite frontend dev server and signald together.
+`make dev` runs `go run ./cmd/signald/ start` without producing a binary, and without build tags. `make dev-web` starts the Vite frontend dev server and signald together. `make dev-desktop` runs the desktop client with hot reload.
 
 ## Dependencies
 
@@ -59,7 +62,7 @@ The values are reported by `signald version`.
 make deps
 ```
 
-Runs `go mod download` followed by `go mod tidy`. `go.mod` commits no local-path `replace` directives; first-party modules (`go-libsignal`, `go-qrdb`) resolve as tagged versions. See [../contributing/development-setup.md](../contributing/development-setup.md) for local cross-repo development.
+Runs `go mod download` followed by `go mod tidy`. `go.mod` must not contain a local-path `replace` directive: every module, `go-libsignal` and `go-qrdb` included, resolves to the version `go.mod` requires.
 
 ## Cleaning
 

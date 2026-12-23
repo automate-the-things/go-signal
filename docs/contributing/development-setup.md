@@ -1,21 +1,21 @@
 # Development setup
 
-> **Status: REFERENCE** · Last verified: 2026-10-09
-> Local toolchain, sibling-module resolution, Make targets and build tags for working on go-signal.
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> Local toolchain, module resolution, Make targets and build tags for working on go-signal.
 
 ## Prerequisites
 
-- Go 1.27.3 (`go.mod` declares `go 1.27.3`).
+- Go, at the version in `go.mod`.
 - Make.
 - Docker with the compose plugin, for `make integration-test` outside a devcontainer.
 - `protoc` and its Go plugins at the versions the Makefile pins, for proto regeneration. `make proto-tools` verifies them.
 - Node.js and npm, for the frontend targets (`build-frontend`, `dev-web`, `test-e2e`).
 
-## Sibling modules
+## Modules
 
-go-signal requires `github.com/jeremyhahn/go-libsignal`, `github.com/jeremyhahn/go-qrdb` and `github.com/jeremyhahn/go-qrdb/sdk/go` at published versions; `go-quicraft` arrives as an indirect dependency. `go.mod` commits no local-path `replace` directives. For local cross-repo development the sibling checkouts are tied together by a `go.work` file in a parent directory outside this repository, as the comment at the end of `go.mod` states. Crypto and wire-format primitives belong in go-libsignal, not here.
-
-The company standards repo, `handbook`, is checked out beside this repository (`../handbook`).
+- Every dependency resolves to the version `go.mod` requires. The Makefile exports `GOWORK=off`, so a workspace file on your machine does not change a `make` build. A plain `go` command does honour one; set `GOWORK=off` to get the same result.
+- Do not commit a local-path `replace` directive.
+- Crypto and wire-format primitives belong in `github.com/jeremyhahn/go-libsignal`, not in this repository.
 
 ## Build and test
 
@@ -25,24 +25,24 @@ make build-all          # build the frontend, then signald and the CLI
 make build-services     # build cdsi, svr2, key-transparency, registration-service and storage-service
 make test               # unit tests with -race and coverage
 make integration-test   # integration tests (devcontainer docker-compose, or directly when SIGNAL_SERVER_URL is set)
-make coverage           # per-package coverage report with a 90% minimum gate
+make coverage           # coverage report; fails below 90% in total
 make ci                 # fmt + vet + lint + security + build + test
 ```
 
 `make security` runs gosec, govulncheck, module verification and trivy.
 
-Per-package targets follow `make test-<package>` (for example `make test-accounts`, `make test-storage-postgres`) and `make coverage-<package>` where defined. See the `Makefile` for the full list.
+Per-package targets follow `make test-<package>` (for example `make test-accounts`, `make test-storage-postgres`) and `make coverage-<package>` (for example `make coverage-accounts`). [testing.md](../deployment/testing.md) describes them.
 
-`make docs` and `make docs-check` currently run placeholder targets; no documentation is generated from source.
+`make docs` is a placeholder and generates nothing. `make docs-check` runs it, then fails if `docs/` has uncommitted changes.
 
 ## Build tags
 
 | Tag | Feature | Makefile switch |
 |---|---|---|
 | `fido2` | WebAuthn/FIDO2 authentication | `WITH_FIDO2` (default 1) |
-| `smtp` | SMTP verification transport | `WITH_SMTP` (default 0) |
+| `smtp` | SMTP transport package; no binary can select it | `WITH_SMTP` (default 0) |
 | `desktop` | Wails desktop client (with `codec_json`) | `WITH_DESKTOP` (default 1) |
-| `signal` | QuicBaaS Signal integration (go-quicbaas only) | none |
+| `qrdb_fts` | full-text search in go-qrdb | `WITH_FTS` (default 1) |
 
 Set a switch on the command line, for example `WITH_SMTP=1 make build`, or pass tags directly: `go build -tags fido2,smtp ./...`.
 

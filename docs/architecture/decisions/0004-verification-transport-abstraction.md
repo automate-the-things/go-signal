@@ -1,10 +1,9 @@
 # ADR-0004: Pluggable verification transport abstraction
 
-> **Status: REFERENCE** · Last verified: 2026-10-09
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Decision record, corrected to the as-built transport wiring.
 
 - **Status**: accepted
-- **Author**: go-signal team
 
 ## Context
 
@@ -37,5 +36,5 @@ The verification engine runs in process in signald (`pkg/registration/core`), or
 
 ## References
 
-- [../../verification/](../../verification/)
+- [../../phone-verification/engineering.md](../../phone-verification/engineering.md)
 - [0002-external-services-as-separate-binaries.md](0002-external-services-as-separate-binaries.md)

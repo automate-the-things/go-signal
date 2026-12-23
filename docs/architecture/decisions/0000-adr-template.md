@@ -1,11 +1,10 @@
 # ADR-NNNN: Short title
 
-> **Status: REFERENCE** · Last verified: 2026-10-09
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Template for architecture decision records in this directory.
 
 - **Status**: proposed | accepted | deprecated | superseded by [ADR-XXXX](XXXX-name.md)
 - **Date**: YYYY-MM-DD
-- **Author**: name
 
 ## Context
 
