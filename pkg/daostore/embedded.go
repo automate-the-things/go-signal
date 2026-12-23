@@ -43,15 +43,62 @@ type engineKVStoreAdapter struct {
 	engine *engine.KVEngine
 }
 
-// engineState is shared by every adapter over one engine. Its lock makes a
-// registration, its rollback included, atomic with every Put and Delete: the
-// engine reads its index maps in PutWithIndexes and DeleteWithIndexes without
-// a lock of its own. Index reads need none here, because the engine's Lookup
-// holds its index lock to the end of the read. unique holds the unique numeric
-// indexes, which the adapter enforces because the engine does not.
+// engineState is shared by every adapter over one engine. A registration, its
+// rollback included, and every Put and Delete hold mu for writing: the engine
+// reads its index maps in PutWithIndexes and DeleteWithIndexes without a lock
+// of its own. Every index query and scan holds mu for reading, because the
+// engine shows an index as soon as it is built, before the registration that
+// built it has succeeded. Code that runs with mu held uses lookupIndexKeys and
+// scanIndexKeys, which take no lock.
 type engineState struct {
-	mu     sync.Mutex
+	mu sync.RWMutex
+	// indexes holds the definition of every registered index by engine name.
+	// The engine skips a name it holds without comparing definitions.
+	indexes map[string]indexDefinition
+	// unique holds the unique numeric indexes, which the adapter enforces
+	// because the engine does not.
 	unique map[string]uniqueNumeric
+}
+
+// indexDefinition is everything a registration says about an index. An index
+// over more than one field is compound.
+type indexDefinition struct {
+	fields        []string
+	jsonFields    []string
+	prefix        string
+	numeric       bool
+	unique        bool
+	sparse        bool
+	caseSensitive bool
+}
+
+func (d indexDefinition) equal(o indexDefinition) bool {
+	return slices.Equal(d.fields, o.fields) &&
+		slices.Equal(d.jsonFields, o.jsonFields) &&
+		d.prefix == o.prefix &&
+		d.numeric == o.numeric &&
+		d.unique == o.unique &&
+		d.sparse == o.sparse &&
+		d.caseSensitive == o.caseSensitive
+}
+
+// defineIndex returns the name the engine gives idx, and its definition. The
+// definition shares no memory with idx.
+func defineIndex(entityType string, idx kvstore.EntityIndex) (string, indexDefinition) {
+	def := indexDefinition{
+		fields:        []string{idx.FieldName},
+		jsonFields:    []string{idx.JSONFieldName},
+		prefix:        idx.ResolvedPrefix(entityType),
+		numeric:       idx.Numeric,
+		unique:        idx.Unique,
+		sparse:        idx.Sparse,
+		caseSensitive: idx.CaseSensitive,
+	}
+	if idx.IsCompound() {
+		def.fields = slices.Clone(idx.FieldNames)
+		def.jsonFields = slices.Clone(idx.JSONFieldNames)
+	}
+	return entityType + "." + strings.Join(def.fields, "_"), def
 }
 
 // uniqueNumeric is the scope and field of a unique numeric index.
@@ -70,7 +117,10 @@ func (a *engineKVStoreAdapter) state() *engineState {
 	defer statesMu.Unlock()
 	st := states[a.engine]
 	if st == nil {
-		st = &engineState{unique: map[string]uniqueNumeric{}}
+		st = &engineState{
+			indexes: map[string]indexDefinition{},
+			unique:  map[string]uniqueNumeric{},
+		}
 		states[a.engine] = st
 	}
 	return st
@@ -188,19 +238,37 @@ func (a *engineKVStoreAdapter) Exists(_ context.Context, key string) (bool, erro
 	return a.stg.Exists([]byte(key))
 }
 
-// RegisterEntityIndexes registers the entity type's indexes, all or none. A
-// numeric index over a text index of the same name is refused before any
-// change. The engine keeps these definitions in memory only, so a data
-// directory whose text index becomes numeric is no conflict: the reopened
-// engine holds no index of the name, and the create rebuilds the entries.
+// RegisterEntityIndexes registers the entity type's indexes, all or none.
+// Repeating a definition changes nothing. A definition that differs from the
+// registered one of the same name, or from another in the same call, is
+// refused before any change. Definitions live in memory only, so a data
+// directory whose text index becomes numeric is no conflict: after a reopen
+// no index of the name is registered, and the create rebuilds the entries.
 func (a *engineKVStoreAdapter) RegisterEntityIndexes(entityType string, indexes []kvstore.EntityIndex) (err error) {
 	st := a.state()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
-	held, err := a.heldNumericIndexes(entityType, indexes)
-	if err != nil {
-		return err
+	defs := map[string]indexDefinition{}
+	var pending []kvstore.EntityIndex
+	for _, idx := range indexes {
+		name, def := defineIndex(entityType, idx)
+		known, ok := st.indexes[name]
+		if !ok {
+			known, ok = defs[name]
+		}
+		if !ok {
+			defs[name] = def
+			pending = append(pending, idx)
+			continue
+		}
+		if !known.equal(def) {
+			return signalerrors.New(signalerrors.ErrAlreadyExists,
+				"index "+name+" is already registered with a different definition")
+		}
+	}
+	if len(pending) == 0 {
+		return nil
 	}
 
 	// The numeric indexes this call built are dropped when it fails, so
@@ -216,15 +284,13 @@ func (a *engineKVStoreAdapter) RegisterEntityIndexes(entityType string, indexes 
 	}()
 
 	unique := map[string]uniqueNumeric{}
-	engineIndexes := make([]engine.EntityIndex, 0, len(indexes))
-	for _, idx := range indexes {
+	engineIndexes := make([]engine.EntityIndex, 0, len(pending))
+	for _, idx := range pending {
 		if idx.Numeric && !idx.IsCompound() {
 			name := entityType + "." + idx.FieldName
-			if !held[name] {
-				added = append(added, name)
-				if err := a.createNumericIndex(name, entityType, idx); err != nil {
-					return err
-				}
+			added = append(added, name)
+			if err := a.createNumericIndex(name, entityType, idx); err != nil {
+				return err
 			}
 			if idx.Unique {
 				if err := a.checkStoredUnique(name); err != nil {
@@ -247,37 +313,9 @@ func (a *engineKVStoreAdapter) RegisterEntityIndexes(entityType string, indexes 
 	if err := a.engine.RegisterEntityType(entityType, engineIndexes); err != nil {
 		return err
 	}
+	maps.Copy(st.indexes, defs)
 	maps.Copy(st.unique, unique)
 	return nil
-}
-
-// heldNumericIndexes returns the names of the numeric indexes among indexes
-// that the engine already holds. One the engine holds as text is a conflict.
-func (a *engineKVStoreAdapter) heldNumericIndexes(entityType string, indexes []kvstore.EntityIndex) (map[string]bool, error) {
-	held := map[string]bool{}
-	for _, idx := range indexes {
-		if !idx.Numeric || idx.IsCompound() {
-			continue
-		}
-		name := entityType + "." + idx.FieldName
-		exists, err := a.hasIndex(name)
-		if err != nil {
-			return nil, err
-		}
-		if !exists {
-			continue
-		}
-		numeric, err := a.numericIndex(name)
-		if err != nil {
-			return nil, err
-		}
-		if !numeric {
-			return nil, signalerrors.New(signalerrors.ErrAlreadyExists,
-				"index "+name+" is registered as a text index and cannot be registered as numeric")
-		}
-		held[name] = true
-	}
-	return held, nil
 }
 
 // createNumericIndex builds a numerically ordered index from the stored
@@ -309,32 +347,11 @@ func (a *engineKVStoreAdapter) dropIndex(name string) error {
 	return a.apply(cmd)
 }
 
-func (a *engineKVStoreAdapter) hasIndex(name string) (bool, error) {
-	result, err := a.engine.Lookup(context.Background(), index.IndexListRequest{})
-	if err != nil {
-		return false, err
-	}
-	names, _ := result.([]string)
-	return slices.Contains(names, name), nil
-}
-
-// numericIndex reports whether the index named name orders its values as
-// numbers. The engine lists index names only, so the ordering is read from
-// the index itself: a numeric index refuses a scan bound that is not a
-// number, which a text index accepts.
-func (a *engineKVStoreAdapter) numericIndex(name string) (bool, error) {
-	_, err := a.engine.Lookup(context.Background(), index.IndexScanRequest{IndexName: name, Start: []byte("~"), End: []byte("~")})
-	var bound *index.InvalidNumericBoundError
-	if errors.As(err, &bound) {
-		return true, nil
-	}
-	return false, err
-}
-
 // checkStoredUnique refuses a unique numeric index whose stored records hold
-// one number twice. The index groups its entries by canonical number.
+// one number twice. The index groups its entries by canonical number. The
+// caller holds the state lock.
 func (a *engineKVStoreAdapter) checkStoredUnique(name string) error {
-	groups, err := a.ScanIndex(context.Background(), name, nil, nil)
+	groups, err := a.scanIndexKeys(context.Background(), name, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -362,6 +379,9 @@ func (a *engineKVStoreAdapter) apply(cmd []byte) error {
 // QueryIndex answers a lookup that finds nothing, a missing index included,
 // with no keys.
 func (a *engineKVStoreAdapter) QueryIndex(ctx context.Context, indexName string, value []byte) ([][]byte, error) {
+	st := a.state()
+	st.mu.RLock()
+	defer st.mu.RUnlock()
 	keys, err := a.lookupIndexKeys(ctx, indexName, value)
 	if err != nil && strings.Contains(err.Error(), "not found") {
 		return nil, nil
@@ -370,7 +390,7 @@ func (a *engineKVStoreAdapter) QueryIndex(ctx context.Context, indexName string,
 }
 
 // lookupIndexKeys returns the keys an index holds for value, and every error
-// of the lookup.
+// of the lookup. The caller holds the state lock.
 func (a *engineKVStoreAdapter) lookupIndexKeys(ctx context.Context, indexName string, value []byte) ([][]byte, error) {
 	result, err := a.engine.Lookup(ctx, index.IndexQueryRequest{IndexName: indexName, Value: value})
 	if err != nil {
@@ -384,18 +404,30 @@ func (a *engineKVStoreAdapter) lookupIndexKeys(ctx context.Context, indexName st
 }
 
 func (a *engineKVStoreAdapter) ScanIndex(ctx context.Context, indexName string, start, end []byte) (map[string][][]byte, error) {
+	st := a.state()
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	return a.scanIndexKeys(ctx, indexName, start, end)
+}
+
+// scanIndexKeys returns an index's keys by value. The caller holds the state
+// lock.
+func (a *engineKVStoreAdapter) scanIndexKeys(ctx context.Context, indexName string, start, end []byte) (map[string][][]byte, error) {
 	result, err := a.engine.Lookup(ctx, index.IndexScanRequest{IndexName: indexName, Start: start, End: end})
 	if err != nil {
 		return nil, err
 	}
 	m, ok := result.(map[string][][]byte)
 	if !ok {
-		return nil, nil
+		return nil, signalerrors.New(signalerrors.ErrInternal, "unexpected result of a scan of index "+indexName)
 	}
 	return m, nil
 }
 
 func (a *engineKVStoreAdapter) QueryCompoundIndex(ctx context.Context, indexName string, values [][]byte) ([][]byte, error) {
+	st := a.state()
+	st.mu.RLock()
+	defer st.mu.RUnlock()
 	result, err := a.engine.Lookup(ctx, index.CompoundIndexQueryRequest{IndexName: indexName, Values: values})
 	if err != nil {
 		return nil, err
@@ -408,6 +440,9 @@ func (a *engineKVStoreAdapter) QueryCompoundIndex(ctx context.Context, indexName
 }
 
 func (a *engineKVStoreAdapter) ScanCompoundIndex(ctx context.Context, indexName string, prefixValues [][]byte, rangeStart, rangeEnd []byte) (map[string][][]byte, error) {
+	st := a.state()
+	st.mu.RLock()
+	defer st.mu.RUnlock()
 	result, err := a.engine.Lookup(ctx, index.CompoundIndexScanRequest{IndexName: indexName, PrefixValues: prefixValues, RangeStart: rangeStart, RangeEnd: rangeEnd})
 	if err != nil {
 		return nil, err
