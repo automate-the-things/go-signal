@@ -3,6 +3,7 @@ package daostore
 import (
 	"context"
 	"errors"
+	"math"
 	"sync/atomic"
 	"testing"
 
@@ -385,14 +386,13 @@ func TestEngineKVStoreAdapter_QueryIndex_AfterRegister(t *testing.T) {
 }
 
 func TestEngineKVStoreAdapter_QueryIndex_NonNotFoundError(t *testing.T) {
-	// countingStorage lets the backfill iterator (call 1) succeed so that
-	// RegisterEntityIndexes returns nil, then injects an I/O error on the
-	// next iterator creation (call 2) inside StoragePebbleIndex.Get.
-	// This exercises the "return nil, err" branch in QueryIndex (line 115)
+	// countingStorage lets every iterator that registration opens (index
+	// clear and backfill) succeed, then injects an I/O error on the next
+	// iterator creation, inside StoragePebbleIndex.Get. This exercises the "return nil, err" branch in QueryIndex (line 115)
 	// that fires when the error from the engine does not contain "not found".
 	stg := &countingStorage{
 		MemoryStorage: memory.NewStorage(),
-		n:             1,
+		n:             math.MaxInt32,
 		ferr:          errors.New("io: disk failure"),
 	}
 	t.Cleanup(func() { _ = stg.MemoryStorage.Close() })
@@ -403,6 +403,7 @@ func TestEngineKVStoreAdapter_QueryIndex_NonNotFoundError(t *testing.T) {
 	require.NoError(t, a.RegisterEntityIndexes("contacts", []kvstore.EntityIndex{
 		{FieldName: "UUID", JSONFieldName: "uuid"},
 	}))
+	stg.n = stg.cnt.Load()
 
 	_, err := a.QueryIndex(ctx, "contacts.UUID", []byte("some-uuid"))
 	require.Error(t, err)
