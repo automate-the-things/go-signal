@@ -142,18 +142,20 @@ func (b *ConversationBindings) GetMessages(conversationID string, limit int, bef
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	query := b.messages.Find(ctx).
-		Where("ConversationID = ?", conversationID)
-
-	if beforeTimestamp > 0 {
-		query = query.Where("Timestamp < ?", beforeTimestamp)
-	}
-
-	messages, err := query.Execute()
+	messages, err := b.messages.Find(ctx).
+		Where("ConversationID = ?", conversationID).
+		Execute()
 	if err != nil {
 		return nil, err
 	}
-	// OrderBy compares values as text, so the page is sorted and cut here.
+	// The query planner compares numbers as float64, which cannot tell
+	// timestamps above 2^53 apart, and OrderBy compares them as text: the
+	// bound, the order and the cut are applied here, on the int64 values.
+	if beforeTimestamp > 0 {
+		messages = slices.DeleteFunc(messages, func(m *entities.MessageEntity) bool {
+			return m.Timestamp >= beforeTimestamp
+		})
+	}
 	slices.SortStableFunc(messages, func(x, y *entities.MessageEntity) int {
 		return cmp.Compare(y.Timestamp, x.Timestamp)
 	})

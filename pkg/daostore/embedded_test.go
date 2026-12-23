@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/engine"
+	"github.com/jeremyhahn/go-qrdb/pkg/index"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage"
 	"github.com/jeremyhahn/go-qrdb/pkg/storage/memory"
@@ -492,6 +494,152 @@ func TestEngineKVStoreAdapter_RegisterEntityIndexes_NumericNameTooLong(t *testin
 	long := timestampIndex
 	long.FieldName = strings.Repeat("x", math.MaxUint16+1)
 	require.Error(t, a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{long}))
+}
+
+var keyIDIndex = kvstore.EntityIndex{FieldName: "KeyID", JSONFieldName: "key_id", Unique: true, Numeric: true}
+
+func putKeyID(a *engineKVStoreAdapter, id, number string) error {
+	return a.Put(context.Background(), "prekeys/"+id, []byte(`{"key_id":`+number+`}`))
+}
+
+func TestEngineKVStoreAdapter_NumericUniqueComparesNumbers(t *testing.T) {
+	t.Run("stored records", func(t *testing.T) {
+		a := newTestAdapter(t)
+		require.NoError(t, putKeyID(a, "1", "9"))
+		require.NoError(t, putKeyID(a, "2", "9.0"))
+
+		var violation *index.UniqueViolationError
+		require.ErrorAs(t, a.RegisterEntityIndexes("prekeys", []kvstore.EntityIndex{keyIDIndex}), &violation)
+		_, err := a.ScanIndex(context.Background(), "prekeys.KeyID", nil, nil)
+		require.Error(t, err, "the refused index is still registered")
+	})
+
+	t.Run("later writes", func(t *testing.T) {
+		a := newTestAdapter(t)
+		require.NoError(t, putKeyID(a, "1", "9"))
+		require.NoError(t, a.RegisterEntityIndexes("prekeys", []kvstore.EntityIndex{keyIDIndex}))
+
+		for _, spelling := range []string{"9", "9.0", "9e0", "90e-1"} {
+			var violation *index.UniqueViolationError
+			require.ErrorAs(t, putKeyID(a, "2", spelling), &violation, spelling)
+		}
+		exists, err := a.Exists(context.Background(), "prekeys/2")
+		require.NoError(t, err)
+		assert.False(t, exists, "a refused write is not stored")
+
+		require.NoError(t, putKeyID(a, "1", "9.0"), "a record keeps its own number")
+		require.NoError(t, putKeyID(a, "2", "10"))
+		require.NoError(t, a.Put(context.Background(), "other/2", []byte(`{"key_id":9}`)), "outside the entity type")
+	})
+
+	t.Run("a second adapter over the engine", func(t *testing.T) {
+		a := newTestAdapter(t)
+		require.NoError(t, a.RegisterEntityIndexes("prekeys", []kvstore.EntityIndex{keyIDIndex}))
+		require.NoError(t, putKeyID(a, "1", "9"))
+		b := &engineKVStoreAdapter{stg: a.stg, engine: a.engine}
+		require.Error(t, putKeyID(b, "2", "9.0"))
+	})
+}
+
+// TestEngineKVStoreAdapter_RegisterEntityIndexes_NumericOverTextInOneEngine
+// registers a numeric index over a text index of the same name that the same
+// engine holds.
+func TestEngineKVStoreAdapter_RegisterEntityIndexes_NumericOverTextInOneEngine(t *testing.T) {
+	a := newTestAdapter(t)
+	text := timestampIndex
+	text.Numeric = false
+	require.NoError(t, a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{text}))
+	putTimestamp(t, a, "1", 9)
+	putTimestamp(t, a, "2", 1000)
+
+	require.NoError(t, a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{timestampIndex}))
+	assert.Equal(t, []string{"messages/1"}, scannedKeys(t, a, nil, []byte("1000")))
+
+	putTimestamp(t, a, "3", 50)
+	putTimestamp(t, a, "1", 20000)
+	assert.Equal(t, []string{"messages/3"}, scannedKeys(t, a, nil, []byte("1000")))
+	assert.ElementsMatch(t, []string{"messages/1", "messages/2", "messages/3"}, scannedKeys(t, a, nil, nil))
+}
+
+// TestEngineKVStoreAdapter_RegisterEntityIndexes_ConcurrentWithOneFailing
+// races a registration that fails, and drops the numeric index it built,
+// against one of the same index through another adapter over the engine. The
+// index outlives both.
+func TestEngineKVStoreAdapter_RegisterEntityIndexes_ConcurrentWithOneFailing(t *testing.T) {
+	unique := kvstore.EntityIndex{FieldName: "Unique", JSONFieldName: "dup", Unique: true, Numeric: true}
+	for i := range 100 {
+		a := newTestAdapter(t)
+		require.NoError(t, a.Put(context.Background(), "messages/1", []byte(`{"timestamp":1,"dup":7}`)))
+		require.NoError(t, a.Put(context.Background(), "messages/2", []byte(`{"timestamp":2,"dup":7}`)))
+		b := &engineKVStoreAdapter{stg: a.stg, engine: a.engine}
+
+		var wg sync.WaitGroup
+		var failing, other error
+		wg.Go(func() {
+			failing = a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{timestampIndex, unique})
+		})
+		wg.Go(func() {
+			other = b.RegisterEntityIndexes("messages", []kvstore.EntityIndex{timestampIndex})
+		})
+		wg.Wait()
+
+		require.Error(t, failing)
+		require.NoError(t, other)
+		_, err := a.ScanIndex(context.Background(), "messages.Timestamp", nil, nil)
+		require.NoError(t, err, "iteration %d: a registration reported success for an index it does not hold", i)
+	}
+}
+
+// oneFaultStorage fails the one NewIterator call numbered fault, counting
+// from the first call after arm, and no other.
+type oneFaultStorage struct {
+	*memory.MemoryStorage
+	cnt, fault atomic.Int32
+}
+
+func (s *oneFaultStorage) arm(fault int32) {
+	s.cnt.Store(0)
+	s.fault.Store(fault)
+}
+
+func (s *oneFaultStorage) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+	if n := s.cnt.Add(1); n == s.fault.Load() {
+		return &failIter{err: errors.New("io: disk failure")}
+	}
+	return s.MemoryStorage.NewIterator(opts)
+}
+
+// TestEngineKVStoreAdapter_RegisterEntityIndexes_NumericFaultAfterClear arms
+// one storage fault at every iterator a numeric registration opens, from the
+// index clear through the backfill to the check of the built index, until
+// none is left to fail. Each failure leaves no index, and a retry builds it.
+func TestEngineKVStoreAdapter_RegisterEntityIndexes_NumericFaultAfterClear(t *testing.T) {
+	failures := 0
+	for fault := int32(1); ; fault++ {
+		stg := &oneFaultStorage{MemoryStorage: memory.NewStorage()}
+		t.Cleanup(func() { _ = stg.MemoryStorage.Close() })
+		a := &engineKVStoreAdapter{stg: stg, engine: engine.NewKVEngine(stg)}
+		putTimestamp(t, a, "1", 9)
+		putTimestamp(t, a, "2", 100)
+
+		stg.arm(fault)
+		err := a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{timestampIndex})
+		stg.arm(0)
+		if err == nil {
+			// The fault fell past the last iterator registration reads, or
+			// the registration read around it: the index is complete.
+			assert.Equal(t, []string{"messages/1"}, scannedKeys(t, a, nil, []byte("100")))
+			break
+		}
+		failures++
+		_, scanErr := a.ScanIndex(context.Background(), "messages.Timestamp", nil, nil)
+		require.Error(t, scanErr, "fault %d left the incomplete index registered", fault)
+
+		require.NoError(t, a.RegisterEntityIndexes("messages", []kvstore.EntityIndex{timestampIndex}), "retry after fault %d", fault)
+		assert.Equal(t, []string{"messages/1"}, scannedKeys(t, a, nil, []byte("100")))
+	}
+	t.Logf("%d fault points refused the registration", failures)
+	assert.GreaterOrEqual(t, failures, 2, "a fault after the index clear was never reached")
 }
 
 // -- engineKVStoreAdapter: QueryIndex --

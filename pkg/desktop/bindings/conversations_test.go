@@ -245,6 +245,24 @@ func TestConversationBindings_GetMessages_EmbeddedStore(t *testing.T) {
 	}
 }
 
+// TestConversationBindings_GetMessages_BeforeIsExact pages below a timestamp
+// that float64 cannot tell from the one just under it.
+func TestConversationBindings_GetMessages_BeforeIsExact(t *testing.T) {
+	const base = int64(1) << 60 // base and base+1 are the same float64
+	b := NewConversationBindings(newTestBindFactory(t))
+	seedMessage(t, b, "conv", base, true)
+	seedMessage(t, b, "conv", base+1, true)
+
+	msgs, err := b.GetMessages("conv", 10, base+1)
+	require.NoError(t, err)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, base, msgs[0].Timestamp)
+
+	msgs, err = b.GetMessages("conv", 10, base)
+	require.NoError(t, err)
+	assert.Empty(t, msgs)
+}
+
 // TestConversationBindings_SearchMessages tests full-text search fallback.
 func TestConversationBindings_SearchMessages(t *testing.T) {
 	t.Run("EmptyStoreReturnsEmpty", func(t *testing.T) {
