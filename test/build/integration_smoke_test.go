@@ -103,7 +103,7 @@ func TestIntegrationBakePlan(t *testing.T) {
 
 			dir := t.TempDir()
 			writeFiles(t, dir, map[string]string{"docker": planDocker})
-			out, err := makeIntegrationTest(dir, dir+string(os.PathListSeparator)+os.Getenv("PATH"), append(tc.env, "REAL_DOCKER="+docker)...)
+			out, err := makeIntegrationTest(dir, dir+string(os.PathListSeparator)+os.Getenv("PATH"), nil, append(tc.env, "REAL_DOCKER="+docker)...)
 			if err != nil {
 				t.Fatalf("make integration-test: %v\n%s", err, out)
 			}

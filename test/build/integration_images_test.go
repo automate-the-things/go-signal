@@ -70,10 +70,11 @@ func secretAt(path string) map[string]any {
 	return map[string]any{"another": map[string]string{"file": "/decoy"}, "gomodauth": map[string]string{"name": "p_gomodauth", "file": path}}
 }
 
-// makeIntegrationTest runs `make integration-test` with dir as the build directory and pathEnv as PATH. Of the variables the target or Compose reads, the environment has only those in env.
-func makeIntegrationTest(dir, pathEnv string, env ...string) (string, error) {
+// makeIntegrationTest runs `make integration-test` with dir as the build directory, pathEnv as PATH and args added to the command line. Of the variables the target or Compose reads, the environment has only those in env.
+func makeIntegrationTest(dir, pathEnv string, args []string, env ...string) (string, error) {
 	// -o test-tls: the certificates are not under test.
-	cmd := exec.Command("make", "--no-print-directory", "-o", "test-tls", "integration-test", "BUILD_DIR="+dir) //nolint:gosec // dir is a test's own TempDir.
+	args = append([]string{"--no-print-directory", "-o", "test-tls", "integration-test", "BUILD_DIR=" + dir}, args...)
+	cmd := exec.Command("make", args...) //nolint:gosec // dir is a test's own TempDir, and args are literals of the tests.
 	cmd.Dir = repoRoot
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
@@ -130,8 +131,8 @@ type integrationRun struct {
 	err    error
 }
 
-// runIntegrationTarget runs `make integration-test` against the stub docker, which prints config, expects the calls want and fails the call numbered fail, if any.
-func runIntegrationTarget(t *testing.T, config string, want [][]string, fail int, env ...string) integrationRun {
+// runIntegrationTarget runs `make integration-test` with args against the stub docker, which prints config, expects the calls want and fails the call numbered fail, if any.
+func runIntegrationTarget(t *testing.T, config string, want [][]string, fail int, args []string, env ...string) integrationRun {
 	t.Helper()
 
 	var expected strings.Builder
@@ -141,7 +142,7 @@ func runIntegrationTarget(t *testing.T, config string, want [][]string, fail int
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"docker": stubDocker, "config": config, "want": expected.String(), "fail": strconv.Itoa(fail)})
 
-	out, err := makeIntegrationTest(dir, dir+string(os.PathListSeparator)+os.Getenv("PATH"), env...)
+	out, err := makeIntegrationTest(dir, dir+string(os.PathListSeparator)+os.Getenv("PATH"), args, env...)
 	run := integrationRun{baked: readFile(t, dir, "baked"), output: out, err: err}
 	for line := range strings.Lines(readFile(t, dir, "calls")) {
 		run.calls = append(run.calls, splitArgs(strings.TrimSuffix(line, "\n")))
@@ -187,13 +188,38 @@ func TestIntegrationBuildsWhatComposeResolves(t *testing.T) {
 			t.Parallel()
 
 			config := resolvedConfig(t, tc.project, secretAt(tc.secret))
-			run := runIntegrationTarget(t, config, [][]string{configCall, bakeCall(tc.project, tc.secret), runCall}, 0,
+			run := runIntegrationTarget(t, config, [][]string{configCall, bakeCall(tc.project, tc.secret), runCall}, 0, nil,
 				"COMPOSE_PROJECT_NAME=decoy", "GOMODAUTH_ENV="+decoy, "COMPOSE_COMPATIBILITY=true")
 			if run.err != nil {
 				t.Fatalf("make integration-test: %v\n%s", run.err, run.output)
 			}
 			if run.baked != config {
 				t.Errorf("bake read\n%s\nwant the configuration Compose resolved:\n%s", run.baked, config)
+			}
+		})
+	}
+}
+
+// TestIntegrationIgnoresCompatibilityMode asserts that no way of setting COMPOSE_COMPATIBILITY reaches Compose: stubDocker refuses a compose call that has it on.
+func TestIntegrationIgnoresCompatibilityMode(t *testing.T) {
+	t.Parallel()
+
+	const on = "COMPOSE_COMPATIBILITY=true"
+	for _, tc := range []struct {
+		name      string
+		args, env []string
+	}{
+		{"in the environment", nil, []string{on}},
+		{"in the environment, which make -e prefers", []string{"-e"}, []string{on}},
+		{"on the command line", []string{on}, nil},
+		{"on the command line of an outer make", nil, []string{"MAKEFLAGS= -- " + on, "MAKELEVEL=1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			run := runIntegrationTarget(t, resolvedConfig(t, "p", secretAt("/dev/null")), [][]string{configCall, bakeCall("p", "/dev/null"), runCall}, 0, tc.args, tc.env...)
+			if run.err != nil {
+				t.Errorf("make integration-test: %v\n%s", run.err, run.output)
 			}
 		})
 	}
@@ -208,7 +234,7 @@ func TestIntegrationStopsAtAFailedCall(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			run := runIntegrationTarget(t, resolvedConfig(t, "p", secretAt("/dev/null")), calls[:i+1], i+1)
+			run := runIntegrationTarget(t, resolvedConfig(t, "p", secretAt("/dev/null")), calls[:i+1], i+1, nil)
 			if run.err == nil {
 				t.Errorf("make integration-test passed:\n%s", run.output)
 			}
@@ -233,7 +259,7 @@ func TestIntegrationRejectsAConfiguration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			run := runIntegrationTarget(t, tc.config, [][]string{configCall}, 0)
+			run := runIntegrationTarget(t, tc.config, [][]string{configCall}, 0, nil)
 			if run.err == nil {
 				t.Errorf("make integration-test passed:\n%s", run.output)
 			}
@@ -259,7 +285,7 @@ func TestIntegrationNeedsGo(t *testing.T) {
 		t.Fatalf("link mkdir: %v", err)
 	}
 
-	out, err := makeIntegrationTest(dir, dir)
+	out, err := makeIntegrationTest(dir, dir, nil)
 	if err == nil {
 		t.Errorf("make integration-test passed:\n%s", out)
 	}
