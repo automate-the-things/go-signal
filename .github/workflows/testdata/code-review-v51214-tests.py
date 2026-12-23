@@ -17,6 +17,9 @@ the network.
   T. TRUSTED_PR: a non-code PR skips review only when its head is in this
      repository and its author is trusted (owner, *-agent[bot]); a fork, an
      outside author or dependabot takes the normal review path.
+  F. Folded scope: a skipped job has no outputs. On GitHub, for a head in this
+     repository, only the review job's own scope steps decide the review; on
+     Gitea only the scope job's outputs do; a fork's head runs the scope job.
   R. The guard: a trusted non-code PR ends requested=true nocode=true before
      the label checks; a code PR, an untrusted one or an unknown answer goes on.
   B. The post step: a non-code PR is approved with "No code changed; code
@@ -27,6 +30,7 @@ the network.
 
 Run: python3 -I code-review-v51214-tests.py [workflow]
 """
+import functools
 import json
 import os
 import pathlib
@@ -45,6 +49,7 @@ BASE = "b" * 40
 REVIEWER = "codex-reviewer[bot]"
 API = "https://api.github.test/repos/o/r"
 GH = "https://github.com"
+GITEA = "https://gitea.example.test"
 REPO = "o/r"
 NO_CODE_BODY = "No code changed; code review not required."
 
@@ -67,10 +72,12 @@ def once(pattern, text, what):
     return found[0]
 
 
+@functools.lru_cache(maxsize=None)  # the workflow is large, and read for every simulated event
 def job(src, name):
     return once(r"\n  " + re.escape(name) + r":\n(.*?)(?=\n  [a-z][a-z0-9-]*:\n|\Z)", src, f"the job '{name}'")
 
 
+@functools.lru_cache(maxsize=None)
 def step(text, name):
     return once(r"\n      - name: " + re.escape(name) + r"\n(.*?)(?=\n      - (?:name|uses): |\Z)", text, f"the step '{name}'")
 
@@ -85,6 +92,7 @@ def run_script(text):
     return "\n".join(lines) + "\n"
 
 
+@functools.lru_cache(maxsize=None)
 def key(text, k):
     m = re.search(r"\n    " + k + r": >-\n((?:      [^\n]*\n?)+)", "\n" + text)
     if m:
@@ -280,6 +288,14 @@ class Expr:
 
     def call(self, name, args):
         n = name.lower()
+        # No simulated run is cancelled.
+        if n == "cancelled":
+            self.used_status = True
+            return False
+        # A needed job or an earlier step failed: the status is false.
+        if n == "failure":
+            self.used_status = True
+            return not self.status
         if n == "always":
             self.used_status = True
             return True
@@ -343,21 +359,95 @@ def scope_routes(pages, labels=(), files_code=200, pr_code=200, author=TRUSTED, 
     return routes
 
 
-def context(action, labels, code, row, label=None, draft=False, trusted="true"):
+def event_context(action, labels, folded, standalone, label=None, draft=False, server=GH, head_repo=REPO):
+    """An event, and what the scope steps answer where they run: `folded` in the
+    review job, `standalone` in the scope job."""
     pr = {"number": 7, "state": "open", "draft": draft, "labels": [{"name": n} for n in labels],
-          "head": {"repo": {"full_name": REPO}, "sha": HEAD}, "base": {"ref": "main"}}
+          "head": {"repo": {"full_name": head_repo}, "sha": HEAD}, "base": {"ref": "main"}}
     event = {"action": action, "pull_request": pr}
     if label is not None:
         event["label"] = {"name": label}
-    return {"github": {"server_url": GH, "repository": REPO, "event": event},
-            "needs": {"scope": {"outputs": {"skip": "false", "code": code, "row": row, "trusted": trusted}},
-                      "review": {"outputs": {"agent": ""}}}}
+    return {"github": {"server_url": server, "repository": REPO, "event": event},
+            "answers": {"folded": folded, "standalone": standalone}}
+
+
+def context(action, labels, code, row, label=None, draft=False, trusted="true"):
+    answers = {"skip": "false", "code": code, "row": row, "trusted": trusted}
+    return event_context(action, labels, answers, answers, label, draft)
+
+
+def scope_view(src, ctx):
+    """What the review job sees: whether it runs, and its context. The scope
+    job's own `if:` decides whether `needs.scope` has outputs, and each folded
+    step's `if:` whether that step has any; a skipped one has none."""
+    scope, review = job(src, "scope"), job(src, "review")
+    ran = truthy(evaluate(key(scope, "if"), ctx)[0])
+    env = {"FORGE": "github" if ctx["github"]["server_url"] == GH else "gitea"}
+    view = dict(ctx, env=env, steps={}, needs={"scope": {
+        "result": "success" if ran else "skipped", "outputs": dict(ctx["answers"]["standalone"]) if ran else {}}})
+    if not truthy(evaluate(key(review, "if"), view, status=ran)[0]):
+        return False, view
+    mapped = re.findall(r"\n      ([a-z]+): \$\{\{ steps\.([a-z]+)\.outputs\.([a-z]+) \}\}", scope)
+    if not mapped:
+        fatal("the scope job maps no step output")
+    steps = {}
+    for output, sid, name in mapped:
+        if sid not in steps:
+            cond = once(r"\n        id: " + sid + r"\n        if: ([^\n]*)\n", review, f"the `if:` of the review job's step {sid}")
+            on = truthy(evaluate(cond, view)[0])
+            steps[sid] = {"conclusion": "success" if on else "skipped", "outputs": {}}
+        if steps[sid]["conclusion"] == "success" and output in ctx["answers"]["folded"]:
+            steps[sid]["outputs"][name] = ctx["answers"]["folded"][output]
+    return True, dict(view, steps=steps)
 
 
 def review_runs(src, ctx):
-    cond = key(job(src, "review"), "if")
-    v, _ = evaluate(cond, ctx)
-    return truthy(v)
+    """v5.13.0: on GitHub the codex job runs on every non-draft event, as it
+    is the gate too; the review is its guard step, whose `if:` holds the
+    request conditions and reads the job's own scope steps, or on Gitea the
+    scope job's outputs."""
+    ran, view = scope_view(src, ctx)
+    guard = step(job(src, "review"), "Check the container, the request, the head and any standing verdict")
+    cond = once(r"\n        if: >-\n((?:          [^\n]*\n)+)", guard, "the guard step's `if:`")
+    g, _ = evaluate(" ".join(line.strip() for line in cond.splitlines()), view)
+    return ran and truthy(g)
+
+
+# (the output, the labels, answers that start a review, the value that stops it)
+READY = ("code-review", "task:ready")
+SCOPE_CASES = (
+    ("code", (), {"skip": "false", "code": "false", "row": "false", "trusted": "true"}, "true"),
+    ("trusted", (), {"skip": "false", "code": "false", "row": "false", "trusted": "true"}, "false"),
+    ("row", READY, {"skip": "false", "code": "true", "row": "true", "trusted": "true"}, "false"),
+    ("skip", READY, {"skip": "false", "code": "true", "row": "true", "trusted": "true"}, "true"),
+    ("code", READY, {"skip": "false", "code": "false", "row": "false", "trusted": "false"}, "true"),
+)
+
+
+def scope_problems(src):
+    """The review must follow the scope answers of the side that runs, the
+    folded steps on GitHub and the scope job on Gitea, and ignore the other's."""
+    bad = []
+    for output, labels, base, stop in SCOPE_CASES:
+        stopped = dict(base, **{output: stop})
+        for server, live, idle in ((GH, "folded", "standalone"), (GITEA, "standalone", "folded")):
+            # {}: no answer at all, so a value on the idle side only starts nothing.
+            for answers, want in ((base, True), (stopped, False), ({}, False)):
+                for other in (base, stopped, {}):
+                    got = review_runs(src, event_context("opened", labels, server=server, **{live: answers, idle: other}))
+                    if got != want:
+                        bad.append(f"{server} labels {list(labels)}: {live} {answers}, {idle} {other}: review={got}")
+    return bad
+
+
+def scope_mutants(src):
+    """The workflow with one `steps.x || needs.scope.x` of the guard's `if:` cut
+    to one side, for each such pair and each side; not the steps' side of `skip`,
+    which changes nothing: on Gitea the job's own `if:` stops on it first."""
+    guard = re.search(r"\n        id: guard\n.*?\n        env:\n", job(src, "review"), re.S).group(0)
+    for m in re.finditer(r"\((steps\.[a-z]+\.outputs\.([a-z]+)) \|\| (needs\.scope\.outputs\.\2)\)", guard):
+        for side in (m.group(3),) if m.group(2) == "skip" else (m.group(3), m.group(1)):
+            yield side, src.replace(guard, guard[:m.start()] + side + guard[m.end():], 1)
 
 
 def gate_routes(names, labels, verdict, author=TRUSTED, fork=False):
@@ -439,6 +529,24 @@ def main():
     check(review_runs(src, context("labeled", ready, "false", "false", label="code-review", trusted="false")),
           "J9 an untrusted non-code PR with code-review and task:ready is reviewed, row or not")
 
+    # F
+    answers = {"skip": "false", "code": "true", "row": "true", "trusted": "true"}
+    in_steps = {"code": {"code": "true", "row": "true", "trusted": "true"}, "scope": {"skip": "false"}}
+    for what, server, head_repo, runs, result, outputs, folded in (
+            ("a head in this repository on GitHub", GH, REPO, True, "skipped", {}, in_steps),
+            ("a fork's head on GitHub", GH, "x/r", False, "success", answers, {}),
+            ("Gitea", GITEA, REPO, True, "success", answers, {"code": {}, "scope": {}})):
+        ran, view = scope_view(src, event_context("opened", ready, answers, answers, server=server, head_repo=head_repo))
+        got = {sid: st["outputs"] for sid, st in view["steps"].items()}
+        check(ran == runs and view["needs"]["scope"] == {"result": result, "outputs": outputs} and got == folded,
+              f"F1 {what}: the scope job is {result}, the review job runs: {runs} (got {ran}, {view['needs']}, {got})")
+    bad = scope_problems(src)
+    check(not bad, f"F2 the review follows the scope answers of the side that runs, never a skipped job's ({bad[:3]})")
+    mutants = list(scope_mutants(src))
+    check({side.split(".")[-1] for side, _ in mutants if side.startswith("needs.")} == {c[0] for c in SCOPE_CASES}, f"F3.0 the guard reads each scope output from the steps or the job ({len(mutants)})")
+    unseen = [f"{n} {side}" for n, (side, m) in enumerate(mutants) if m == src or not scope_problems(m)]
+    check(not unseen, f"F3 a guard condition that reads one side only fails F2 ({unseen})")
+
     # R
     review = job(src, "review")
     guard = run_script(step(review, "Check the container, the request, the head and any standing verdict"))
@@ -456,8 +564,9 @@ def main():
         rc, out, _, o = run_fake(pre + snippet + "echo WENT_ON\n", [], dict(base_env, CODE=code))
         went = "WENT_ON" in out
         check(rc == 0 and o == want and went == (not nocode), f"R2 CODE={code!r} author {author} fork={fork}: no-code approval={nocode} (got {o}, {went})")
-    env_ok = "          CODE: ${{ needs.scope.outputs.code }}\n" in review
-    check(env_ok, "R3 the guard reads the scope job's code output")
+    # v5.13.0: the codex job's own scope step on GitHub, else the scope job's.
+    env_ok = "          CODE: ${{ steps.code.outputs.code || needs.scope.outputs.code }}\n" in review
+    check(env_ok, "R3 the guard reads the scope step's or the scope job's code output")
 
     # B
     post = step(review, "Post the verdict")

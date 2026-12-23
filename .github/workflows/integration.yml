@@ -22,6 +22,8 @@ on:
       # The Makefile includes mk/release-alpha.mk and mk/release-common.mk,
       # which the devcontainer image copies beside it.
       - 'mk/**'
+      # The integration target parses the resolved Compose configuration with it.
+      - 'tools/composeconfig/**'
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/integration.yml'
@@ -48,7 +50,7 @@ jobs:
       # runner every target starts with "make: go: No such file or directory".
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
 
       # Module credentials are needed at build and run time; staged under RUNNER_TEMP, outside the build context, read from the shell environment.
       - name: Stage module-fetch credentials

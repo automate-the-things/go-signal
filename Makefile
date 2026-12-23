@@ -355,12 +355,18 @@ test: ## Run unit tests with coverage
 # pipefail, so the tee does not decide the exit status.
 	bash -o pipefail -c '$(GOTEST) $(BUILD_TAGS_FLAG) -coverprofile=$(COVER_DIR)/coverage.out \
 		-covermode=atomic \
-		./pkg/... ./cmd/... ./sdk/... ./test/build/... 2>&1 | tee $(BUILD_DIR)/test.log'
+		./pkg/... ./cmd/... ./sdk/... ./test/build/... ./tools/... 2>&1 | tee $(BUILD_DIR)/test.log'
 	@echo "==> Tests complete."
 
 # integration-test runs E2E integration tests inside the devcontainer.
 # When SIGNAL_SERVER_URL is set (inside the container), run go test directly.
 # Otherwise, bring up docker-compose and run tests in the integration container.
+INTEGRATION_SERVICES := signal-server signal-cli integration
+
+# In compatibility mode Compose looks up <project>_<service>, not the tags built here.
+# override: a value on the command line, or handed down by an outer make, would win otherwise.
+integration-test: override export COMPOSE_COMPATIBILITY := false
+
 integration-test: test-tls ## Run integration tests
 ifdef SIGNAL_SERVER_URL
 	@echo "==> Running integration tests against $(SIGNAL_SERVER_URL)..."
@@ -373,9 +379,34 @@ ifdef SIGNAL_SERVER_URL
 else
 	@echo "==> Starting devcontainer infrastructure..."
 	@mkdir -p $(BUILD_DIR)
-	docker compose -f .devcontainer/docker-compose.yml build signal-server signal-cli integration
+# Built with bake, not `compose build`: the gomodauth build secret is a file
+# outside the context, and buildx refuses it without an fs entitlement. This
+# grants read access to that one file only. The tags are the names `compose
+# run` looks up, <project>-<service>. The project name and the secret's path
+# are read from the configuration Compose resolves, as either can come from a
+# .env file make never sees; tools/composeconfig parses it and rejects a path
+# bake would not take as it is. Bake builds from that same configuration, on
+# stdin: given the file, it would interpolate it again, from other .env files
+# than Compose reads. It undoes Compose's escaping of dollar signs itself. The
+# configuration can hold credentials, so it is never printed.
+	@set -eu; \
+	command -v $(GO) >/dev/null 2>&1 || { \
+		echo "integration-test: $(GO) is not on PATH; it is needed to parse the resolved $(COMPOSE_FILE)" >&2; exit 1; }; \
+	config=$$(docker compose -f $(COMPOSE_FILE) config --format json) || { \
+		echo "integration-test: docker compose cannot resolve $(COMPOSE_FILE)" >&2; exit 1; }; \
+	project=$$(printf '%s\n' "$$config" | $(GO) run ./tools/composeconfig project-name) || { \
+		echo "integration-test: cannot read the project name from the resolved $(COMPOSE_FILE)" >&2; exit 1; }; \
+	secret=$$(printf '%s\n' "$$config" | $(GO) run ./tools/composeconfig secret-file gomodauth) || { \
+		echo "integration-test: cannot read the path of the gomodauth secret from the resolved $(COMPOSE_FILE)" >&2; exit 1; }; \
+	[ -r "$$secret" ] && [ ! -d "$$secret" ] || { \
+		echo "integration-test: the gomodauth secret is not a readable file; check GOMODAUTH_ENV in the environment and the .env files" >&2; exit 1; }; \
+	echo "==> Building the images of Compose project $$project..."; \
+	printf '%s\n' "$$config" | docker buildx bake -f - --load \
+		--allow=fs.read="$$secret" \
+		$(foreach s,$(INTEGRATION_SERVICES),--set $(s).tags="$$project-$(s)") \
+		$(INTEGRATION_SERVICES)
 # bash with pipefail: under /bin/sh the tee would decide the exit status.
-	bash -o pipefail -c 'docker compose -f .devcontainer/docker-compose.yml run --rm integration 2>&1 | tee $(BUILD_DIR)/integration-test.log'
+	bash -o pipefail -c 'docker compose -f $(COMPOSE_FILE) run --rm integration 2>&1 | tee $(BUILD_DIR)/integration-test.log'
 	@echo "==> Integration tests complete."
 endif
 
