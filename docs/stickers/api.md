@@ -43,7 +43,7 @@ Every form also carries the fields of one of two upload methods:
 
 The S3 policy limits the manifest to 10 KiB and each sticker to 300 KiB.
 
-The server keeps pack metadata in memory only, and no route returns it. Clients fetch pack content from the CDN.
+The server keeps pack metadata in memory only, and no route returns it. Clients fetch pack content from the CDN. The built-in CDN stores files only when `attachments.storageDir` is set. Without it an upload still returns `200`, but the content is discarded and a download returns `404`.
 
 ## CLI
 

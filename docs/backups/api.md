@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-signal · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Errors are JSON, `{"error": "..."}`. "Basic" means the account's Basic credentials. A body over 256 KB returns `413`. A rate-limited route returns `429` without a `Retry-After` header.
+Errors are JSON, `{"error": "..."}`. "Basic" means the account's Basic credentials. A body over 256 KB returns `413` with an empty body.
 
 ## Transports
 
@@ -76,6 +76,8 @@ Handlers are in `pkg/api/rest/handlers_archives.go`.
 | No media backup ID committed | `409` | the outcome `account_missing_commitment` |
 | Other | `500` | `Internal` |
 
+The streaming call `DeleteMedia`, and `CopyMedia` once it has started copying, return `Unknown` for an error from the backup service instead of the status in the gRPC column.
+
 ## Bodies
 
 ### PUT /v1/archives/backupid
@@ -96,7 +98,7 @@ The query parameters `redemptionStartSeconds` and `redemptionEndSeconds` must be
 
 ### GET /v1/archives
 
-`{"cdn", "backupDir", "mediaDir", "messageBackupKey", "usedSpace"}`. `usedSpace` is present only for a media credential.
+`{"cdn", "backupDir", "mediaDir", "messageBackupKey", "usedSpace"}`. `usedSpace` is present only for a media credential. `cdn` is always 3, whatever `backups.blob.cdnNumber` is.
 
 ### PUT /v1/archives/keys
 

@@ -48,6 +48,6 @@ The prefixes `/cdn/`, `/cdn2/` and `/cdn3/` behave the same. The body limit is 1
 
 ## Static files
 
-`GET /resources/{path}` and `GET /updates/{path}` serve files from `staticResources.resourcesDir`. They exist only when that directory is set. They return `200`, `403` for an invalid path, `404` when the file or the directory does not exist, or `500` when the directory cannot be opened for another reason.
+`GET /resources/{path}` and `GET /updates/{path}` serve files from `staticResources.resourcesDir`. They exist only when that directory is set. They return `200`, `400` for an empty path, `403` for an invalid path, `404` when the file or the directory does not exist, or `500` when the directory cannot be opened for another reason.
 
 Handlers are in `pkg/api/rest/handlers_attachments.go` and `handlers_static.go`.

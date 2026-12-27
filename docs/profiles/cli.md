@@ -26,7 +26,7 @@ signal updateProfile --given-name "Alice"
 
 Looks up one or more numbers and prints `NUMBER: registered` or `NUMBER: not registered`. No flags of its own.
 
-- With `--output json` it prints one JSON object per line: `number` and `registered`, plus `profile` for a registered number.
+- With `--output json` it prints one JSON object per line: `number` and `registered`, plus `profile` for a registered number. `profile` holds at most `about` and `aboutEmoji`, as the encrypted values the server stores.
 - If a lookup fails for another reason, the error goes to stderr, the JSON object has `error` instead of `registered`, and the verb continues.
 - Failed lookups do not change the exit code: it is 0 as soon as the client could be set up. Scripts must read the output.
 

@@ -172,7 +172,7 @@ Each `limits.<name>` takes `bucketSize` and `leakRatePerMin`. The names, default
 
 ## turn
 
-With both `endpoint` and `apiToken`, `signald` requests credentials from Cloudflare. Without them it returns the static `urls` and `hostname`.
+With both `endpoint` and `apiToken`, `signald` requests credentials from Cloudflare. Set both keys: no other credential provider is implemented.
 
 | Key | Type | Description |
 |---|---|---|
@@ -182,7 +182,7 @@ With both `endpoint` and `apiToken`, `signald` requests credentials from Cloudfl
 | `cloudflare.hostname` | string | TURN hostname |
 | `cloudflare.requestedCredentialTtl` | string | Lifetime requested from Cloudflare; default `86400s` |
 | `cloudflare.clientCredentialTtl` | string | Lifetime told to clients; default `43200s` |
-| `cloudflare.numHttpClients` | int | HTTP client pool size |
+| `cloudflare.numHttpClients` | int | **Not read** |
 
 ---
 
@@ -251,7 +251,7 @@ Settings for the standalone `svr2`, `cdsi` and `key-transparency` binaries. `sig
 | `cdsi.wsListen` | string | WebSocket listener (`0.0.0.0:8094`) |
 | `cdsi.attestation` | string | `software` (default); the standalone binary refuses `tpm` |
 | `cdsi.sharedSecret` | string, **secret** | HMAC secret shared with signald |
-| `cdsi.signaldDirectoryAddr` | string | signald DirectoryService gRPC address; file only, no environment variable |
+| `cdsi.signaldDirectoryAddr` | string | signald DirectoryService gRPC address. `cdsi` does not start without it, or when signald cannot be reached at start. File only, no environment variable |
 | `cdsi.signaldDirectoryInsecure` | bool | Plaintext gRPC to signald, for development |
 | `keyTransparency.grpcListen` | string | Binary gRPC listener (`0.0.0.0:8098`) |
 | `keyTransparency.remoteAddr` | string | KT gRPC endpoint signald calls; empty uses the in-process manager |
@@ -263,7 +263,7 @@ Settings for the standalone `svr2`, `cdsi` and `key-transparency` binaries. `sig
 
 | Key | Type | Description |
 |---|---|---|
-| `remoteConfig.defaults` | list | Feature flags upserted at boot: `name`, `percentage`, `value`, `defaultValue`, `hashKey`, `uuids` |
+| `remoteConfig.defaults` | list | Feature flags upserted at boot. `name` is required; a name that starts with `ios.`, `android.` or `desktop.` goes only to that platform. `percentage` is 0 to 100; another value stops startup. Accounts inside the percentage, and those in `uuids`, get `value` (empty: `true`); the others get `defaultValue` (empty: `false`). `hashKey` replaces `name` in the hash that selects the accounts. Removing a flag from the file does not delete it from a persistent store |
 | `remoteConfig.refreshInterval` | duration | Store re-read interval; zero means 10 seconds |
 | `backups.enabled` | bool | Build the backups subsystem; default `false`. Needs `zkConfig.serverSecret` and `callingZkConfig.serverSecret`; without them it stays off and logs a warning |
 | `backups.blob.backend` | string | `filesystem` is the only implementation |

@@ -21,7 +21,7 @@ QUIC, MCP and Unix socket: not provided.
 
 ## REST
 
-Every route returns `404` with `fido2 not configured` when the server has no FIDO2 manager.
+signald registers these routes only when it is built with the `fido2` tag and FIDO2 is enabled with a valid configuration. Otherwise the routes do not exist, and there is no FIDO2 error body.
 
 | Route | Request | Success | Errors |
 |---|---|---|---|

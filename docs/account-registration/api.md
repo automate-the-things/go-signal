@@ -108,7 +108,7 @@ The known capabilities are `storage`, `transfer`, `paymentActivation`, `deleteSy
 }
 ```
 
-`recoveryPassword` can replace `sessionId` when the new number already has an account that stored one. The three maps are keyed by device ID; unknown device IDs are skipped. The account keeps its UUID and gets a new PNI. Another account that holds the number is deleted, and restored when the change fails.
+`recoveryPassword` can replace `sessionId` when the new number already has an account that stored one. The three maps are keyed by device ID; unknown device IDs are skipped. `deviceMessages` is accepted and ignored. The account keeps its UUID and gets a new PNI. Another account that holds the number is deleted, and restored when the change fails.
 
 | Status | Cause |
 |---|---|

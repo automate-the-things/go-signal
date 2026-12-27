@@ -21,8 +21,10 @@ The resolution framework below is a library with tests. Embedding applications c
 | `NewOptionalSecureString(v)` | the same, but an empty value gives an unset `SecureString` |
 | `MustNewSecureString(v)` | panics on failure; for tests only |
 | `Reveal()` | the plaintext, or an error when the secret is unset or destroyed |
-| `Plaintext()`, `Bytes()` | the plaintext without an error |
-| `IsAbsent()`, `IsDestroyed()` | tell a secret that was never set from one that was wiped |
+| `Plaintext()`, `Bytes()` | the plaintext, or an empty value when the secret is unset or destroyed |
+| `WithBytes(fn)`, `TryWithBytes(fn)` | run `fn` on the plaintext in protected memory and wipe it afterwards. `WithBytes` returns false when the secret cannot be read; `TryWithBytes` returns `*AbsentSecretError` or `*UnavailableSecretError` |
+| `IsAbsent()` | true only when no value was ever set |
+| `IsDestroyed()` | true when no value can be read: never set, or wiped |
 | `Destroy()` | wipes the value |
 
 `String` and `MarshalJSON` return `[REDACTED]`. Prefer `Reveal`, so that a wiped secret is an error and not an empty value.

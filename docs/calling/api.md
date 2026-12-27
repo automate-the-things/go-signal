@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-signal · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Errors are JSON, `{"error": "..."}`. "Basic" means the account's Basic credentials. A body over 256 KB returns `413`. A rate-limited route returns `429` with `Retry-After`.
+Errors are JSON, `{"error": "..."}`. "Basic" means the account's Basic credentials. A body over 256 KB returns `413` with an empty body. A rate-limited route returns `429` with `Retry-After`.
 
 ## Transports
 
@@ -64,9 +64,14 @@ Takes Basic.
 |---|---|---|
 | `clientCredentialTtl` | 43200 s | `ttl` in the reply |
 | `requestedCredentialTtl` | 86400 s | Lifetime that the server asks Cloudflare for |
-| `urlsWithIps` | empty | URL patterns, filled with the addresses that `hostname` resolves to |
+| `urls` | empty | Returned as `urls` in the reply; not taken from Cloudflare's answer |
+| `urlsWithIps` | empty | URL patterns such as `turn:%s:3478`, filled with the addresses that `hostname` resolves to |
+| `hostname` | empty | Returned as `hostname` in the reply, and resolved for `urlsWithIps` |
+| `numHttpClients` | – | Read, but has no effect |
 
-A failed DNS lookup or Cloudflare request returns `500`.
+The two TTL settings are Go durations with a unit, for example `43200s`. A value that does not parse, or zero, gives the default.
+
+A failed DNS lookup or Cloudflare request returns `500`. After 5 failed Cloudflare requests in a row, the route returns `500` for 30 seconds without calling Cloudflare.
 
 ### POST /v1/call-link/create-auth
 
@@ -79,7 +84,7 @@ Takes Basic. The body is `{"createCallLinkCredentialRequest": "<base64>"}` and t
 | `startTimestamp`, `endTimestamp`, `callType`, `callEndReason` | yes |
 | `userSatisfied`, `success`, `callQualityIssues`, `additionalIssuesDescription`, `debugLogUrl` | no |
 
-`callQualitySurvey.backend` selects where surveys go: `log` (default) or `postgres`. `postgres` needs `storage.backend: postgres`; otherwise startup fails. `pubsub` is not implemented, and startup fails if it is set.
+`callQualitySurvey.backend` selects where surveys go: `log` (default) or `postgres`. The `log` backend does not record `callQualityIssues`, `additionalIssuesDescription` or `debugLogUrl`. `postgres` needs `storage.backend: postgres`; otherwise startup fails. `pubsub` is not implemented, and startup fails if it is set.
 
 ### POST /v1/call/{offer,answer,ice,hangup}
 
@@ -98,6 +103,6 @@ Each route takes Basic.
 }
 ```
 
-`payload` is relayed as is. An offer goes to the callee, an answer to the caller, and ICE and hangup to the other party. The peer receives `PUT /api/v1/call/signal` on its WebSocket.
+`payload` is relayed as is. The server sets `callerUuid` on an offer and `calleeUuid` on an answer to the authenticated account. An offer goes to the callee, an answer to the caller, and ICE and hangup to the other party. The peer receives `PUT /api/v1/call/signal` on its WebSocket.
 
 Signals are not stored. The peer's primary device must have a live WebSocket on the same instance; otherwise the route returns `404`. Relay across instances is not implemented.

@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-signal · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Errors are JSON, `{"error": "..."}`. "Basic" means the account's Basic credentials. A body over 256 KB returns `413`. A rate-limited route returns `429` with `Retry-After`.
+Errors are JSON, `{"error": "..."}`. "Basic" means the account's Basic credentials. A body over 256 KB returns `413` with an empty body. A rate-limited route returns `429` with `Retry-After`.
 
 ## Transports
 
@@ -36,7 +36,7 @@ Errors are JSON, `{"error": "..."}`. "Basic" means the account's Basic credentia
 
 Handlers are in `pkg/api/rest/handlers_keys.go` and `handlers_keys_check.go`.
 
-The count and upload routes take `?identity=aci` or `?identity=pni`. The default is `aci`. Any other value, or an identity the account does not have, returns `400`.
+The count, upload and check routes take Basic. The count and upload routes take `?identity=aci` or `?identity=pni`. The default is `aci`. Any other value, or an identity the account does not have, returns `400`.
 
 ### GET /v2/keys
 
@@ -59,7 +59,7 @@ The count and upload routes take `?identity=aci` or `?identity=pni`. The default
 
 ### GET /v2/keys/{identifier}/{device_id}
 
-`identifier` is `ACI:<uuid>`, `PNI:<uuid>`, a bare UUID or an E.164 number. The last two select the ACI. `device_id` is a number, or `*` for all devices. With `*`, devices whose keys cannot be read are left out, and `404` is returned when none remain.
+Takes Basic, or an `Unidentified-Access-Key` header with the base64 access key of the target account. With neither, it returns `401`. `identifier` is `ACI:<uuid>`, `PNI:<uuid>`, a bare UUID or an E.164 number. The last two select the ACI. `device_id` is a number, or `*` for all devices. With `*`, devices whose keys cannot be read are left out, and `404` is returned when none remain.
 
 ```json
 {
@@ -76,7 +76,7 @@ The count and upload routes take `?identity=aci` or `?identity=pni`. The default
 }
 ```
 
-Each call consumes one-time keys. `preKey` and `pqPreKey` are absent when none is left. See [engineering.md](engineering.md#key-bundles).
+Each call consumes one-time keys. `preKey` is absent when none is left. `pqPreKey` is then the last-resort key, and is absent only if none is stored. See [engineering.md](engineering.md#key-bundles).
 
 ### POST /v2/keys/check
 

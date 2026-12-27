@@ -15,7 +15,7 @@ make build-server               # signald only
 make build-cli                  # signal CLI only
 make build-all                  # frontend, then signald and the CLI
 make build-frontend             # web frontend, copied into internal/frontend/dist/
-make build-desktop              # Wails desktop client
+make build-desktop              # signal with the desktop tags, as build/bin/signal-desktop (opens no window yet)
 make build-services             # cdsi, svr2, key-transparency, registration-service, storage-service
 make build-cdsi                 # a single auxiliary service (also build-svr2, build-key-transparency,
                                 # build-registration-service, build-storage-service)
@@ -30,7 +30,7 @@ Tags are assembled from feature switches and passed to the compiler with `-tags`
 |---|---|---|---|
 | `fido2` | `pkg/fido2/` | WebAuthn/FIDO2 authentication | `WITH_FIDO2` (default 1) |
 | `smtp` | `pkg/verification/smtp/` | SMTP transport package; no binary can select it (see [the SMTP gateway transport](../phone-verification/engineering.md#smtp-gateway-transport)) | `WITH_SMTP` (default 0) |
-| `desktop`, `codec_json` | desktop client | Wails desktop build | `WITH_DESKTOP` (default 1) |
+| `desktop`, `codec_json` | desktop client | the desktop mode of the `signal` binary, which [opens no window yet](../desktop-client/architecture.md#desktop-mode) | `WITH_DESKTOP` (default 1) |
 | `qrdb_fts` | go-qrdb | full-text search in go-qrdb | `WITH_FTS` (default 1) |
 
 ```bash
@@ -50,11 +50,11 @@ The Makefile builds inject three variables through `-ldflags`:
 | `main.gitCommit` | `git rev-parse --short HEAD` |
 | `main.buildDate` | UTC timestamp at build time |
 
-`signald version` reports them. The Dockerfiles do not inject them, so binaries in the images report the defaults.
+`signald version` reports them. `signal version` does not: it always reports version `dev` and `unknown` for the commit and build date. The Dockerfiles do not inject the variables, so binaries in the images report the defaults.
 
 ## Development
 
-`make dev` runs `go run ./cmd/signald/ start` without producing a binary, and without build tags. `make dev-web` starts the Vite frontend dev server and signald together. `make dev-desktop` runs the desktop client with hot reload.
+`make dev` runs `go run ./cmd/signald/ start` without producing a binary, and without build tags. `make dev-web` starts the Vite frontend dev server and signald together; run `npm install` in `frontend/` first. `make dev-desktop` calls the Wails CLI and does not work yet, because the repository has no Wails project (`wails.json`).
 
 ## Dependencies
 

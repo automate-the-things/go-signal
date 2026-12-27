@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-signal · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Errors are JSON, `{"error": "..."}`. "Basic" means the account's Basic credentials. A body over 256 KB returns `413`. A rate-limited route returns `429` with `Retry-After`.
+Errors are JSON, `{"error": "..."}`. "Basic" means the account's Basic credentials. A body over 256 KB returns `413` with an empty body. A rate-limited route returns `429` with `Retry-After`.
 
 ## Transports
 
@@ -33,7 +33,7 @@ Errors are JSON, `{"error": "..."}`. "Basic" means the account's Basic credentia
 
 | Route | Success | Errors |
 |---|---|---|
-| `PUT /v1/messages/{destination}` | `200 {"needsSync": bool}` | `400`, `401`, `403`, `404`, `409`, `410`, `413`, `428`, `429`, `500`, `508` |
+| `PUT /v1/messages/{destination}` | `200 {"needsSync": bool}` | `400`, `401`, `403`, `404`, `409`, `410`, `413`, `428`, `429`, `500` |
 | `PUT /v1/messages/multi_recipient` | `200 {"uuids404": []}` | `400`, `401`, `403`, `409`, `410`, `413`, `429`, `500`, `503` |
 | `GET /v1/messages` | `200` | `401`, `500` |
 | `DELETE /v1/messages/uuid/{guid}` | `204` | `400`, `401`, `500` |
@@ -72,7 +72,7 @@ Takes Basic or an `Unidentified-Access-Key` header (sealed sender). `destination
 | `409` | `{"missingDevices": [], "extraDevices": []}` |
 | `410` | `{"staleDevices": []}` |
 | `428` | A challenge is required; `options` is the string `captcha` |
-| `508` | A delivery loop was detected |
+| `508` | Reserved for a delivery loop. The server does not return it: every send gets a new GUID. |
 
 ### PUT /v1/messages/multi_recipient
 
@@ -92,7 +92,7 @@ Takes Basic. There are two body forms.
 
 **Binary:** `Content-Type: application/vnd.signal-messenger.mrm`, with the multi-recipient ciphertext as the body and a required `X-Signal-Timestamp` header in milliseconds. It needs `cache.backend: redis`; with the memory cache it returns `500`. It returns `400` when the ciphertext is invalid or has no recipients. `503` means that the server has no MRM cache; `signald` always sets one.
 
-Device mismatches return `409` and `410` as for a single recipient.
+In the JSON form, device mismatches return `409` and `410` as for a single recipient.
 
 ### GET /v1/messages
 

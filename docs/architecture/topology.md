@@ -110,18 +110,18 @@ More than one signald instance needs `redis`: the memory cache cannot wake a Web
 
 ### Blob storage
 
-- **Attachments**: a local file store (`pkg/attachments`) when `attachments.storageDir` is set, or signed upload forms for an external TUS server when `attachments.tusUri` is set.
+- **Attachments**: a local file store (`pkg/attachments`) when `attachments.storageDir` is set; without it signald discards uploads. The upload form points to an external TUS server when both `attachments.tusUri` and `attachments.tusSharedSecret` are set, and to signald's own `/cdn3/` route otherwise.
 - **Backups**: the filesystem driver in `pkg/storage/blob`, when backups are enabled.
 - **S3**: `pkg/storage/blob/s3` signs sticker upload forms. There is no S3 storage driver.
 
 ## Deployment units
 
-`deploy/` holds one Dockerfile per binary (`Dockerfile.signald`, `.cdsi`, `.svr2`, `.key-transparency`, `.registration-service`, `.storage-service`) and a shared one (`Dockerfile.shared`).
+`deploy/` holds one Dockerfile per server binary (`Dockerfile.signald`, `.cdsi`, `.svr2`, `.key-transparency`, `.registration-service`, `.storage-service`). `Dockerfile.shared` is not buildable: it holds only comments that describe the pattern the others follow.
 
 - **Development**: `make dev` runs `go run ./cmd/signald/ start`, which reads `configs/signal-server.yml`: `memory` storage and cache.
 - **Compose**: `deploy/docker-compose.yml` runs `redis`, `postgres`, `registration-service`, `svr2`, `cdsi`, `storage-service`, `key-transparency` and `signald`.
 - **Kubernetes**: `deploy/k8s/` is a kustomization of `namespace.yaml`, `secrets.yaml`, `postgres.yaml` (StatefulSet, headless Service and volume claim), `redis.yaml`, `signald.yaml` (two replicas) and `services.yaml` (a `Service` and a single-replica `Deployment` for each of the five services).
 
-The service images are built with `CGO_ENABLED=0` on `gcr.io/distroless/static-debian12:nonroot`. The compose file and the manifests do not include a configuration file for any binary; supply one. `secrets.yaml` holds placeholders to replace. [../deployment/production-readiness.md](../deployment/production-readiness.md) states which topology is supported in production.
+The service images are built with `CGO_ENABLED=0` on `gcr.io/distroless/static-debian12:nonroot`. The compose file and the manifests do not include a configuration file for any binary; supply one. Only [the address keys](../layered-bind-addresses/engineering.md#keys) are read from the environment, so the other `SIGNAL_*` variables in these files, such as the storage and cache backends, have no effect: set those keys in the configuration file. `secrets.yaml` holds placeholders to replace. [../deployment/production-readiness.md](../deployment/production-readiness.md) states which topology is supported in production.
 
 See also [../deployment/docker.md](../deployment/docker.md) and [../deployment/building.md](../deployment/building.md).

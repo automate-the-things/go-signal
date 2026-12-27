@@ -3,7 +3,7 @@
 > **Status: REFERENCE** · Last verified: 2026-12-23
 > Index of the documentation tree and how it is maintained.
 
-This directory holds the documentation for go-signal. Every document opens with a status banner and a `Last verified:` date. The date is the day the page was last checked against the code.
+This directory holds the documentation for go-signal. Every document opens with a status banner and a `Last verified:` date, except the plans in `plans/` and the third-party specification `reference/noise_hfs.md`. The date is the day the page was last checked against the code.
 
 ## Reading order
 
@@ -34,10 +34,10 @@ This directory holds the documentation for go-signal. Every document opens with 
 | cache | Redis and in-process cache, key layouts | [engineering](cache/engineering.md) |
 | calling | TURN relays, call links, call signals and surveys | [api](calling/api.md) |
 | contact-discovery | Contact lookup and the `cdsi` binary | [api](contact-discovery/api.md), [cli](contact-discovery/cli.md) |
-| desktop-client | The desktop client and the Go SDK | [architecture](desktop-client/architecture.md), [api](desktop-client/api.md), [cli](desktop-client/cli.md), [engineering](desktop-client/engineering.md) |
+| desktop-client | The client CLI, its desktop mode (opens no window yet) and the Go SDK | [architecture](desktop-client/architecture.md), [api](desktop-client/api.md), [cli](desktop-client/cli.md), [engineering](desktop-client/engineering.md) |
 | device-check | Apple App Attest routes (not implemented) | [api](device-check/api.md) |
 | fido2-webauthn | FIDO2/WebAuthn credentials, `fido2` build tag | [api](fido2-webauthn/api.md), [cli](fido2-webauthn/cli.md), [engineering](fido2-webauthn/engineering.md) |
-| groups | Groups v2 | [api](groups/api.md), [cli](groups/cli.md), [engineering](groups/engineering.md) |
+| groups | Group credentials (group storage is not implemented) | [api](groups/api.md), [cli](groups/cli.md), [engineering](groups/engineering.md) |
 | health-metrics-sidecar | Health and metrics endpoints | [engineering](health-metrics-sidecar/engineering.md) |
 | key-transparency | Key transparency (placeholder) and the `key-transparency` binary | [api](key-transparency/api.md), [cli](key-transparency/cli.md) |
 | layered-bind-addresses | Configuration reference: file, environment, flags and listen addresses | [user](layered-bind-addresses/user.md), [cli](layered-bind-addresses/cli.md), [engineering](layered-bind-addresses/engineering.md) |
@@ -53,10 +53,10 @@ This directory holds the documentation for go-signal. Every document opens with 
 | secrets-management | How config secrets are held | [engineering](secrets-management/engineering.md) |
 | secure-memory-lifecycle | Locked memory for secrets | [engineering](secure-memory-lifecycle/engineering.md) |
 | secure-storage | Encrypted manifest storage and the `storage-service` binary | [api](secure-storage/api.md), [cli](secure-storage/cli.md) |
-| secure-value-recovery | Secure value recovery and the `svr2` binary | [api](secure-value-recovery/api.md), [cli](secure-value-recovery/cli.md) |
+| secure-value-recovery | Secure value recovery (placeholder) and the `svr2` binary | [api](secure-value-recovery/api.md), [cli](secure-value-recovery/cli.md) |
 | stickers | Sticker packs | [api](stickers/api.md), [cli](stickers/cli.md) |
 | usernames | Usernames and username links | [api](usernames/api.md) |
-| web-ui | The embedded web UI | [api](web-ui/api.md) |
+| web-ui | The embedded web UI (`signald` does not serve its API) | [api](web-ui/api.md) |
 | websocket-delivery | The WebSocket protocol | [api](websocket-delivery/api.md) |
 
 There is no guide for migrating from the Java Signal-Server.

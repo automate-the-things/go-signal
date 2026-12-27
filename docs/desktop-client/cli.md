@@ -37,7 +37,7 @@ Every verb accepts these flags. No environment variable sets them.
 |---|---|---|---|
 | `--server` | string | empty | Server URL, for example `https://signal.example.com:8081`. Required by every verb except `version`, `help` and `completion`, also by verbs that only read local data. |
 | `--config` | string | `~/.config/signal` | Data directory. It holds one account. |
-| `--account`, `-a` | string | empty | Account name. If empty, the stored credentials supply it. |
+| `--account`, `-a` | string | empty | Phone number of the account, for example `+15555550100`. If empty, the stored credentials supply it. |
 | `--ca-cert` | string | empty | PEM file with the certificate authorities to trust for the server. It replaces the system's list. |
 | `--output` | string | `text` | `json` selects JSON. Any other value means text. |
 | `--verbose` | bool | `false` | Not implemented: accepted, no effect |

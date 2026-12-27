@@ -18,7 +18,7 @@ WebSocket framing and session rules are in [../websocket-delivery/api.md](../web
 
 ## Multi-recipient messages
 
-A binary multi-recipient message (MRM) is stored once in the cache, under a key that is unique to the message, for 7 days (`pkg/messages/mrm.go`). Each recipient's envelope holds `SharedMrmKey` and `SharedMrmRecipientView` instead of content. `GetMessagesForDevice` rebuilds the content on read. An envelope whose shared payload cannot be read, because it is gone or the cache fails, is dropped and deleted.
+A binary multi-recipient message (MRM) is stored once in the cache, under a key that is unique to the message, for 7 days (`pkg/messages/mrm.go`). Each recipient's envelope holds `SharedMrmKey` and `SharedMrmRecipientView` instead of content. `GetMessagesForDevice` rebuilds the content on read. Live delivery does not: a device that is connected to the same instance when the message arrives gets an envelope with the key and no content, and must fetch the message with `GET /v1/messages`. An envelope whose shared payload cannot be read, because it is gone or the cache fails, is dropped and deleted.
 
 This needs `cache.backend: redis`. The memory cache does not run the script that stores the payload, so a binary multi-recipient send fails on it.
 

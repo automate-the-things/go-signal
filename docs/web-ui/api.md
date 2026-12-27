@@ -42,7 +42,7 @@ Handlers are in `pkg/api/rest/handlers_webui.go` and `handlers_webui_events.go`.
 
 ## Static application
 
-signald serves the application at `/` when `frontend.enabled` is `true`. The default is `false`.
+signald serves the application at `/` when `frontend.enabled` is `true`. The default is `false`. The application loads but cannot be used, because it calls the `/api/v1/` routes, which signald does not serve.
 
 - Only `GET` and `HEAD` are allowed; other methods return `405`.
 - A path with no matching file returns `index.html`.

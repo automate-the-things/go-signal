@@ -38,7 +38,7 @@ The other binaries support fewer values:
 | Accounts, pre-keys, messages, profiles | Tables | `store_kv.go` implementations, `signal/` keys |
 | Usernames, recovery passwords, remote config, scheduled jobs, storage manifest and items | Tables | `pkg/storage/qrdb` stores through `KVClientAdapter` |
 | Backup metadata and redeemed receipts, when backups are enabled | Tables | `pkg/storage/qrdb` stores through `KVClientAdapter` |
-| Call quality surveys | Logged when `callQualitySurvey.backend` is empty or `log`; a table for `postgres` or an unknown value | Logged; `postgres` stops startup |
+| Call quality surveys | Logged when `callQualitySurvey.backend` is empty or `log`; a table for `postgres` or an unknown value; `pubsub` is not implemented and stops startup | Logged; `postgres` and `pubsub` stop startup |
 
 These are in memory on every backend and are lost on restart:
 
@@ -53,7 +53,7 @@ Stores for groups and spam reports exist for the memory, Postgres and qrdb backe
 ## Files outside the domain stores
 
 - Attachments are files under `attachments.storageDir`, written by `attachments.NewFileStore`. Without a directory, uploads are discarded and a warning is logged.
-- Backup blobs go through `pkg/storage/blob`. signald accepts only the `filesystem` driver, with root `data/backups` by default. The S3 driver in `pkg/storage/blob/s3` is not wired.
+- Backup blobs go through `pkg/storage/blob`. signald accepts only the `filesystem` driver, with root `data/backups` by default. There is no S3 blob driver: `pkg/storage/blob/s3` only signs S3 upload forms, for sticker packs.
 
 ## Boundaries
 

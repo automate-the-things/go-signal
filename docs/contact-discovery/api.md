@@ -56,7 +56,7 @@ The index is held in memory. cdsi loads it from `ListEntries` at start and keeps
 
 `DirectoryEntry` holds `e164` as an integer, a 16-byte `aci`, a 16-byte `pni` and a 16-byte `access_key`. `access_key` is not implemented and is zero.
 
-`DirectoryChangeEvent` holds a kind (`UPSERT` or `DELETE`), an entry and a `resume_token`. With an empty or outdated token the stream starts with a snapshot, then goes live. The first live event after a snapshot carries a token, and so does every 32nd live event. A keep-alive that holds only the token is sent every 30 seconds.
+`DirectoryChangeEvent` holds a kind (`KIND_UPSERT` or `KIND_DELETE`), an entry and a `resume_token`. With an empty or outdated token the stream starts with a snapshot, then goes live. The first live event after a snapshot carries a token, and so does every 32nd live event. A keep-alive that holds only the token is sent every 30 seconds.
 
 | Status | Cause |
 |---|---|

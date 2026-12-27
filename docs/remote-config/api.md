@@ -23,7 +23,8 @@ Clients read feature flags that the operator sets in `remoteConfig` ([configurat
 | `GET /v2/config` | Basic | `200 {"config": {"<name>": "<value>"}}`, evaluated for the account | `401` |
 
 - `User-Agent` selects the platform. A flag for one platform is sent only to clients of that platform.
-- Each flag is on for a percentage of accounts and for the accounts it names.
+- Each flag is on for a percentage of accounts and for the accounts it names. A flag that is off is still in the response, with its `defaultValue`, or `false` when that is empty. A flag that is on has its `value`, or `true` when that is empty.
+- `GET /v1/config` has no account. There a flag is on when its percentage is above 50.
 - `GET /v2/config` sends an `ETag`. A request whose `If-None-Match` equals it gets `304` without a body.
 - `GET /v2/config` sends the server time in milliseconds in `X-Signal-Timestamp` with a `200`.
 

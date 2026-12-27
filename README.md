@@ -21,7 +21,7 @@ Each feature links to its documentation. [Limits](#limits) lists what is missing
 - [cache](docs/cache/engineering.md): Redis and in-process cache, key layouts
 - [calling](docs/calling/api.md): TURN relays, call links, call signals and surveys
 - [contact-discovery](docs/contact-discovery/api.md): Contact lookup and the `cdsi` binary
-- [desktop-client](docs/desktop-client/architecture.md): The desktop client
+- [desktop-client](docs/desktop-client/architecture.md): The client CLI and its desktop mode (opens no window yet)
 - [device-check](docs/device-check/api.md): Apple App Attest routes (not implemented)
 - [fido2-webauthn](docs/fido2-webauthn/api.md): FIDO2/WebAuthn credentials, `fido2` build tag
 - [groups](docs/groups/api.md): Group credentials (group storage is not implemented)
@@ -49,12 +49,13 @@ Each feature links to its documentation. [Limits](#limits) lists what is missing
 ## Limits
 
 - The `memory` storage backend keeps nothing across a restart. `postgres` and `file` persist data.
-- `signald` keeps FIDO2 credentials, device provisioning, embedded verification sessions and rate limits in memory on every backend.
+- `signald` keeps FIDO2 credentials, device provisioning, embedded verification sessions, captcha sessions, sticker pack metadata and rate limits in memory on every backend.
 - `svr2`, `cdsi` and `key-transparency` have no persistent store.
 - The `qrdb` storage backend is an in-process placeholder and does not connect to a database.
 - The verification transports are `stub`, which sends nothing, and `twilio`, whose codes do not complete a verification yet.
 - Without a remote key-transparency service, `signald` answers key-transparency requests with empty placeholder responses.
 - Payments, group storage, end-to-end secure value recovery and Apple App Attest are not implemented.
+- The desktop client opens no window, and the web client loads but cannot be used, because `signald` does not serve its API.
 
 ## Install
 
@@ -231,7 +232,7 @@ Optional features are Make variables, set to `1` or `0`:
 | Variable | Default | Feature |
 |---|---|---|
 | `WITH_FIDO2` | `1` | WebAuthn/FIDO2 authentication |
-| `WITH_DESKTOP` | `1` | desktop GUI in the `signal` client |
+| `WITH_DESKTOP` | `1` | desktop mode in the `signal` client, which opens no window yet |
 | `WITH_FTS` | `1` | the `qrdb_fts` build tag |
 | `WITH_SMTP` | `0` | the SMTP verification package; the server has no setting that selects it |
 
@@ -253,7 +254,7 @@ With `SIGNAL_SERVER_URL` set, `make integration-test` runs the tests directly ag
 ```
 cmd/
   signald/                Server daemon
-  signal/                 Client CLI and desktop GUI
+  signal/                 Client CLI
   registration-service/   Verification session service
   storage-service/        Encrypted manifest storage service
   key-transparency/       Key-transparency query service

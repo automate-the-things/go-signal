@@ -12,7 +12,7 @@ Answers a rate limit challenge with a captcha solution and prints `Challenge sub
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
 | `--challenge` | string | empty | Challenge token from the server. Required. |
-| `--captcha` | string | empty | Captcha solution |
+| `--captcha` | string | empty | Captcha solution, in the form `provider.sitekey.challenge.token`; see [the API](api.md#rest-routes). The server rejects an empty value. |
 
 ```bash
 signal submitRateLimitChallenge --challenge CHALLENGE_TOKEN --captcha CAPTCHA_SOLUTION

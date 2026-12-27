@@ -75,7 +75,7 @@ Registration also counts attempts per phone prefix, the first four characters (`
 ## Package `limits`
 
 - `RateLimiter` has `Allow(ctx, key)` and `AllowN(ctx, key, n)`. Over the limit, both return `*signalerrors.RateLimitedError` with a retry time of at least one second.
-- `NewRegistry(cfg)` builds one `TokenBucketLimiter` per category and replaces zero fields with `DefaultConfig`. `For<Name>()` returns a limiter. `Stop()` ends the cleanup goroutines and may be called more than once.
+- `NewRegistry(cfg)` builds one `TokenBucketLimiter` per category. If `BucketSize` or `RefillRate` of a category is not above 0, both come from `DefaultConfig`. `For<Name>()` returns a limiter. `Stop()` ends the cleanup goroutines and may be called more than once.
 - A new bucket starts full. Cleanup runs every 5 minutes and removes buckets idle for 10 minutes.
 - `RedisTokenBucketLimiter` keeps its buckets in Redis (keys under `ratelimit:`). No binary uses it.
 

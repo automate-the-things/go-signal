@@ -30,7 +30,7 @@ The SDK group methods write only to the client's local store. `JoinGroup` saves 
 
 ### GET /v1/certificate/auth/group
 
-Takes Basic. Both query parameters are required: `redemptionStartSeconds` and `redemptionEndSeconds`, in Unix seconds. The start must not be after the end, and the range is at most 7 days; otherwise the route returns `400`.
+Takes Basic. Both query parameters are required: `redemptionStartSeconds` and `redemptionEndSeconds`, in Unix seconds. The start must not be after the end, and the range covers at most 7 UTC days, the first and the last included; otherwise the route returns `400`. For 7 credentials, set the end 6 days after the start.
 
 ```json
 {
@@ -40,4 +40,4 @@ Takes Basic. Both query parameters are required: `redemptionStartSeconds` and `r
 }
 ```
 
-The credentials are zkgroup credentials only when `zkConfig.serverSecret` is set. Without it they are placeholders that no zkgroup verifier accepts.
+The credentials are zkgroup credentials only when `zkConfig.serverSecret` is set. Without it they are placeholders that no zkgroup verifier accepts. `callLinkAuthCredentials` is `null` unless `callingZkConfig.serverSecret` is set.

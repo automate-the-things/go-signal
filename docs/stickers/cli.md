@@ -43,7 +43,7 @@ signal addStickerPack --uri "https://signal.art/addstickers/#pack_id=PACK_ID&pac
 
 ### getSticker
 
-Downloads one sticker, or the manifest of the pack, and decrypts it.
+Downloads one sticker, or the manifest of the pack, and decrypts it. It reads only from the built-in CDN of the server, so it cannot fetch a pack that `uploadStickerPack` sent to S3.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|

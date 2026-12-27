@@ -24,7 +24,7 @@ make test-websocket
 make test-config
 ```
 
-Build-tagged packages have their own targets: `make test-fido2`, `make test-smtp`. The Postgres store has `make test-storage-postgres`, which needs a reachable database in `TEST_POSTGRES_URL`; without that variable the database tests are skipped.
+`make test-backup`, `make test-badges` and `make test-subscriptions` fail, because the packages they name do not exist; test the backup code with `go test ./pkg/backups/...`. Build-tagged packages have their own targets: `make test-fido2`, `make test-smtp`. The Postgres store has `make test-storage-postgres`, which needs a reachable database in `TEST_POSTGRES_URL`; without that variable the database tests are skipped.
 
 Rules for writing unit tests (no tool checks them):
 
@@ -48,7 +48,7 @@ Integration tests live in `test/integration/` behind the `integration` build tag
 
 ## Browser Tests
 
-`make test-e2e` runs the Playwright suite in `frontend/` and writes `build/e2e-test.log`.
+`make test-e2e` runs the Playwright suite in `frontend/` and writes `build/e2e-test.log`. It installs nothing: run `npm install` and `npx playwright install` in `frontend/` first.
 
 ## Coverage
 
@@ -121,4 +121,4 @@ The other workflows handle pull requests and failures and run none of the Make t
 | `pr-closed.yml` | cancels the CI and code-review runs of a pull request into `main` when it closes |
 | `failure-issue.yml` | called by the weekly CodeQL run; opens or updates one issue when it fails and closes it when it next succeeds |
 
-No workflow runs `make test-smtp`, `make test-e2e`, `make integration-test-cli` or `make trivy-image`.
+No workflow runs `make test-smtp`, `make test-e2e`, `make integration-test-cli`, `make integration-test-fido2` or `make trivy-image`. No workflow sets `TEST_POSTGRES_URL`, so the Postgres database tests are skipped there.

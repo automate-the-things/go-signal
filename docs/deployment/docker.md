@@ -10,7 +10,7 @@
 | `Dockerfile` | production `signald` image | `debian:bookworm-slim` |
 | `Dockerfile.dev` | demo image with the test config, the stub transport and test TLS certificates; not for production | `debian:bookworm-slim` |
 | `Dockerfile.service` | one auxiliary service, chosen with `--build-arg SERVICE=<name>` | `debian:bookworm-slim` |
-| `deploy/Dockerfile.*` | one image per server binary, used by `deploy/docker-compose.yml`; built without build tags, so without FIDO2 | `gcr.io/distroless/static-debian12:nonroot` |
+| `deploy/Dockerfile.*` | one image per server binary, used by `deploy/docker-compose.yml`; built without build tags, so without FIDO2 (`deploy/Dockerfile.shared` holds only comments and builds nothing) | `gcr.io/distroless/static-debian12:nonroot` |
 
 ### Production image
 
@@ -48,11 +48,12 @@ make docker-build-services   # Dockerfile.service once per auxiliary service, ta
 - It mounts no config file, and every go-signal binary exits without one.
 - Only [the address keys](../layered-bind-addresses/engineering.md#keys) are read from the environment. The other `SIGNAL_*` variables in the file have no effect.
 
-To use it, mount a config into each service and add `--config <path>` to its command. `docker compose -f deploy/docker-compose.yml build` builds and tags the `go-signal-<binary>:dev` images.
+To use it, mount a config into each service and add `--config <path>` to its command. Each config needs `server.httpListen` or `server.grpcListen`, and `storage.backend`, including for the auxiliary services. The file publishes ports 8080 (REST) and 8443 (gRPC) for `signald`, so set `server.httpListen` to port 8080 and `server.grpcListen` to port 8443; `configs/signal-server-prod.yml` uses 8443 and 8444 instead. `docker compose -f deploy/docker-compose.yml build` builds and tags the `go-signal-<binary>:dev` images.
 
 The integration-test stack is `.devcontainer/docker-compose.yml` (devcontainer, signal-server, signal-cli, integration, redis, postgres).
 
 ```bash
+make test-tls                    # generate the test certificates the stack needs (requires OpenSSL)
 make docker-compose-up           # start the test stack detached, with rebuild
 make docker-compose-down         # stop it and remove volumes
 make docker-build-signal-cli     # build the signal-cli test image from test/signal-cli/

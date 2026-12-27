@@ -24,9 +24,9 @@ QUIC, MCP and Unix socket: not provided.
 
 | Route | Request | Success | Errors |
 |---|---|---|---|
-| `PUT /v1/profile` (also with a trailing slash) | Basic; [body](#put-v1profile) | 200, no body, or an [upload form](#avatar-upload) | 400, 500; 503 no CDN configured |
-| `GET /v1/profile/{identifier}` | Basic or unidentified access key | 200 [profile](#the-profile-object) | 400, 404 |
-| `GET /v1/profile/{identifier}/{version}` | Basic or unidentified access key | 200 [profile](#the-profile-object) | 400 bad identifier or version; 404 |
+| `PUT /v1/profile` (also with a trailing slash) | Basic; [body](#put-v1profile) | 200, no body, or an [upload form](#avatar-upload) | 400, 500; 503 when an upload form is needed and `cdn.bucket`, `cdn.region`, `cdn.accessKey` or `cdn.secretKey` is not set |
+| `GET /v1/profile/{identifier}` | Basic or unidentified access key | 200 [profile](#the-profile-object) | 404 no such account |
+| `GET /v1/profile/{identifier}/{version}` | Basic or unidentified access key | 200 [profile](#the-profile-object) | 400 bad version; 404 no such account |
 | `GET /v1/profile/{identifier}/{version}/{credentialRequest}` | Basic or unidentified access key; the request is hex | 200 profile plus `credential` | 400 bad or invalid request; 404 no account, version or commitment; 500 |
 | `POST /v1/profile/identity_check/batch` | Basic; `{elements: [{uuid, fingerprint}]}`, at most 1000 | 200 `{elements: [{uuid, identityKey}]}` | 400 |
 
@@ -61,7 +61,7 @@ The form is `{key, credential, acl, algorithm, date, policy, signature}`, an S3 
 
 `{identityKey, unidentifiedAccess, unrestrictedUnidentifiedAccess, capabilities, badges, uuid}` come from the account. `{name, about, aboutEmoji, avatar, paymentAddress}` come from the stored profile and are left out when it has none. An account without a stored profile, or without the requested version, still answers `200`; only a credential request returns `404` for an unknown version. `badges` is always empty.
 
-With a credential request the response adds `credential: {credential, redemptionTime}`. The credential expires 7 days after the start of the current UTC day.
+With a credential request the response adds `credential: {credential, redemptionTime}`. The credential expires 7 days after the start of the current UTC day. It is a zkgroup credential only when `zkConfig.serverSecret` is set. Without it, it is a placeholder that no zkgroup verifier accepts.
 
 ### Batch identity check
 
@@ -69,4 +69,4 @@ With a credential request the response adds `credential: {credential, redemption
 
 ## Storage
 
-The key-value store keeps one record per version at `signal/profiles/{uuid}/{version}` and the name of the latest version at `signal/profiles/{uuid}/_latest`.
+The `file` storage backend keeps one record per version at `signal/profiles/{uuid}/{version}` and the name of the latest version at `signal/profiles/{uuid}/_latest`. `postgres` keeps profiles in the database. `memory` and `qrdb` keep them in the process, so they are lost at a restart.

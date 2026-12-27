@@ -220,7 +220,7 @@ At start signald logs whether the FIDO2 routes were registered, are disabled, or
 
 ## Tests
 
-Tests of this feature need the `fido2` tag, except where noted. `make test-fido2` runs the tagged unit tests and `make integration-test-fido2` the server suite.
+Tests of this feature need the `fido2` tag, except where noted. `make test-fido2` runs only the tests in `pkg/fido2`. `make integration-test-fido2` runs everything under `test/integration/` with the `integration` and `fido2` tags.
 
 - `pkg/fido2/*_test.go` covers the manager, the memory and KV stores, the types and the errors. A mock `WebAuthnProvider` supplies ceremony results, and `failingKVClient` (`kv_test_helpers_test.go`) injects storage errors.
 - `pkg/config/config_fido2_test.go` covers the configuration. `pkg/api/rest/handlers_fido2_test.go` covers the routes and the mapping of errors to statuses.

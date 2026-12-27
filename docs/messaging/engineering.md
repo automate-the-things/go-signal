@@ -61,7 +61,7 @@ signald's `qrdb` backend uses an in-process store (`NewFakeKVStore`). Its messag
 
 - `ValidateDeviceSet` compares the devices in a send with the enabled devices of the destination. It reports missing and extra devices (`MismatchedDevicesError`).
 - `ValidateRegistrationIDs` reports stale devices (`StaleDevicesError`). A registration ID of 0 skips the check.
-- The loop detector remembers the server GUID of each authenticated send for 5 minutes, in memory, per instance, with at most 10,000 GUIDs per direction between two accounts. It rejects a GUID that it already holds for the opposite direction.
+- The loop detector remembers the server GUID of each authenticated send for 5 minutes, in memory, per instance, with at most 10,000 GUIDs per direction between two accounts. It rejects a GUID that it already holds for the opposite direction. The send handler makes a new GUID for every envelope, so this does not happen today.
 
 ## Send errors
 
@@ -70,13 +70,13 @@ signald's `qrdb` backend uses an in-process store (`NewFakeKVStore`). Its messag
 | Status | Cause |
 |---|---|
 | `400` | invalid body, content, message type or timestamp, or more than 1000 messages |
-| `403` | the spam check blocked the message, or unidentified access is refused |
+| `403` | the spam check blocked the message |
 | `404` | no such destination account |
 | `409` | `MismatchedDevicesError`; the body lists missing and extra devices |
 | `410` | `StaleDevicesError`; the body lists the stale devices |
 | `428` | the spam check asks for a challenge |
 | `500` | the spam check or the store failed |
-| `508` | the loop detector rejected the message |
+| `508` | the loop detector rejected the message; does not happen today, see [send checks](#send-checks) |
 
 The manager wraps an insert failure as `ErrInternal`. A nil envelope or an empty GUID in `Delete` is `ErrInvalidArgument`.
 

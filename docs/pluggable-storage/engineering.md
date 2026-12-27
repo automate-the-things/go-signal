@@ -24,7 +24,7 @@ The memory implementations are in `pkg/storage/memory` unless noted, the qrdb on
 | `groups.GroupStore` | No | `GroupNotFoundError`, `GroupAlreadyExistsError`, `GroupVersionConflictError` |
 | `backups.Store`, `backups.RedeemedReceiptsStore` | No | |
 | `recoverypassword.Store` | No | |
-| `remoteconfig.Store` | No | |
+| `remoteconfig.Store`; memory store in its own package | No | |
 | `jobs.Store` | No | `jobs.ErrJobNotFound` |
 
 The `...Error` names are struct types in the domain package. Match them with `errors.As`.
@@ -172,6 +172,6 @@ The migrations define the columns, types and indexes:
 
 ## Tests
 
-- `test/integration/storage/` runs one contract suite per domain against the memory, qrdb and Postgres stores.
+- `test/integration/storage/` runs one contract suite per domain, except recovery passwords, against the memory, qrdb and Postgres stores.
 - `make test-storage-postgres` runs the Postgres store tests. These tests and the Postgres half of the contract suites are skipped unless `TEST_POSTGRES_URL` is set.
 - qrdb stores are tested on `NewFakeKVStore`.

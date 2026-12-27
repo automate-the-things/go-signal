@@ -32,7 +32,7 @@ signal updateGroup --name "Team" --description "Local entry"
 
 ### quitGroup
 
-Not implemented: the group stays in the list and on the server. The verb still prints `Left group.` and exits with 0, for any ID.
+Not implemented: the group stays in the list. The verb still prints `Left group.` and exits with 0, for any ID.
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|

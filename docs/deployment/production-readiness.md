@@ -13,6 +13,7 @@ Run the monolithic `signald` binary on the PostgreSQL storage backend with a Red
 2. Replace every `${VAR}` placeholder in the copy with the real value. `${VAR}` and `kms://` references are not resolved. If a deployment tool renders the file, it must do so before the server starts. Restrict read access to the file, because it holds the secrets.
 3. Build the image from the top-level `Dockerfile` with `make docker-build`. The image contains no config, secrets or TLS certificates, only the template at `/etc/signal-server/config.yml.example`.
 4. Mount the finished config at `/etc/signal-server/config.yml` and the TLS files at the paths the config names.
+5. Set the locked-memory limit (`RLIMIT_MEMLOCK`) of the process, for example with `docker run --ulimit memlock=...`. Below 3 MiB the server does not start; 66 MiB or more gives the full budget. See [secure memory lifecycle](../secure-memory-lifecycle/engineering.md#memory-budget).
 
 Environment variables and flags set listen and remote addresses only. No secret can be set that way. See [layered bind addresses](../layered-bind-addresses/engineering.md) and [secrets management](../secrets-management/engineering.md).
 
@@ -89,6 +90,8 @@ Backup objects, when backups are enabled, are files under `backups.blob.root` (d
 |---|---|
 | DeviceCheck, `/v1/devicecheck/*` | `PUT /v1/devicecheck/attest` and `POST /v1/devicecheck/assert` return `501`; the `GET` routes return a random challenge that nothing checks |
 | Subscriptions, `/v1/subscription/*`, and donations, `/v1/donation/*` | `501` |
+| Payments, `/v1/payments/*` | `200` with placeholder data: `GET /v1/payments/auth` returns placeholder credentials and `GET /v1/payments/conversions` an empty list of rates (see [payments](../payments/api.md)) |
+| Group storage | no route; only group credentials are served (see [groups](../groups/api.md)) |
 | SVR credentials | placeholder; not implemented |
 | Key transparency | placeholder; not implemented |
 | `smtp` verification transport | the gate accepts the value, but startup then fails, because the transport is not wired; `twilio` is the only other transport production mode can start with (see [the SMTP gateway transport](../phone-verification/engineering.md#smtp-gateway-transport)) |

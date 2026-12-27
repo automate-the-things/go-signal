@@ -38,7 +38,7 @@ All four take Basic. The check routes take `{"passwords": ["..."]}`. The code is
 | `GET /v1/ws` | `svr2.wsListen`, default `0.0.0.0:8092` | `101` | `401` |
 | `DELETE /v1/delete` | `svr2.httpListen`, default `0.0.0.0:8091` | `204`; deletes the account's record | `401`, `405`, `500` |
 
-Both take Basic. The password is the HMAC-SHA256 of the username under the shared secret.
+Both take Basic. The password is the hex HMAC-SHA256 of the username under the shared secret.
 
 The WebSocket carries binary frames: one kind byte, then the body.
 

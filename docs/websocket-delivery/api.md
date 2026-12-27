@@ -9,9 +9,9 @@ The code is in `pkg/api/websocket` and `pkg/websocket`. The endpoints are on the
 
 | Route | Request | Success | Errors |
 |---|---|---|---|
-| `GET /v1/websocket/` | WebSocket upgrade; a Basic header or a `login` query starts an authenticated session | `101` | `401` (plain text), `429`, `500`, `503` not configured |
-| `GET /v1/websocket/provisioning`, `GET /v1/websocket/provisioning/` | WebSocket upgrade | `101` | `429`, `503` not configured |
-| `PUT /v1/provisioning/{destination}` | Basic; `{"body": "<base64>"}` | `204`, also when no socket is waiting | `400`, `401` |
+| `GET /v1/websocket/` | WebSocket upgrade; a Basic header or a `login` query starts an authenticated session | `101` | `401` (plain text), `403` origin not accepted, `426` not a WebSocket upgrade, `429`, `500`, `503` not configured |
+| `GET /v1/websocket/provisioning`, `GET /v1/websocket/provisioning/` | WebSocket upgrade | `101` | `403` origin not accepted, `426` not a WebSocket upgrade, `429`, `503` not configured |
+| `PUT /v1/provisioning/{destination}` | Basic; `{"body": "<base64>"}` | `204`, also when no socket is waiting | `400`, `401`, `413` |
 | `GET /v1/keepalive`, `GET /v1/keepalive/provisioning` | no body | `200 {"status":"ok"}` | |
 
 | Transport | Status |
@@ -27,7 +27,7 @@ A session opened without credentials serves only WebSocket-wrapped HTTP requests
 
 `handleWebSocket` (`pkg/api/rest/handlers_websocket.go`) picks the authenticated handler when the request has a Basic header or a `login` query parameter, otherwise the unauthenticated one. If no WebSocket handler is configured it returns `503`.
 
-The upgrade uses `github.com/coder/websocket`. When `server.allowedOrigins` is non-empty only those origins are accepted; otherwise the library's same-origin check applies.
+The upgrade uses `github.com/coder/websocket`. A request without an `Origin` header, or from the same origin, is accepted. Other origins are accepted only when they match a pattern in `server.allowedOrigins`.
 
 ## Frame Format
 
@@ -147,7 +147,7 @@ Both reply `200 OK` directly.
 
 ## Unauthenticated Sessions
 
-`HandleUnauthenticated` upgrades without credentials. The session gets a random UUID and device ID 0, no stored password, and handles the same built-ins and HTTP-wrapped requests. Because it has no credentials, routed requests carry no Basic header.
+`HandleUnauthenticated` upgrades without credentials. The session gets a random UUID and device ID 0, no stored password, and handles the same built-ins and HTTP-wrapped requests. Because it has no credentials, the server adds no Basic header to routed requests.
 
 ## Provisioning Sessions
 

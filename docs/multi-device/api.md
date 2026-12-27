@@ -35,7 +35,7 @@ QUIC, MCP and Unix socket: not provided. Push tokens are under [account registra
 
 The device list is complete in one response; there is no paging.
 
-`PUT /v1/devices/capabilities` replaces all the capability flags of the calling device: a flag you leave out becomes false. It also marks the device as fetching messages itself.
+`PUT /v1/devices/capabilities` replaces all the capability flags of the calling device: a flag you leave out becomes false. The flags are `storage`, `transfer`, `paymentActivation`, `deleteSync` and `versionedExpirationTimer`; other names are ignored. It also marks the device as fetching messages itself.
 
 ### PUT /v1/devices/link
 
@@ -55,7 +55,7 @@ The device list is complete in one response; there is no paging.
 }
 ```
 
-A code is valid for 10 minutes and only for the account it was issued to. Keys use padded standard base64. The new device ID is one above the highest in use. Linking writes an audit event.
+A code is valid for 10 minutes and only for the account it was issued to. Codes are kept in memory: a restart discards them, and a code works only on the instance that issued it. Keys use padded standard base64. The new device ID is one above the highest in use. Linking writes an audit event.
 
 **A linked device cannot sign in yet.** The reply holds only the device ID, not the credentials of the new device, so only the primary device can authenticate.
 
@@ -64,6 +64,6 @@ A code is valid for 10 minutes and only for the account it was issued to. Keys u
 1. The new device opens the provisioning WebSocket. The server sends it an address in a `PUT /v1/address` request.
 2. The new device shows the address to the primary device, usually as a QR code.
 3. The primary device sends `PUT /v1/provisioning/{destination}` with that address and an encrypted `body`.
-4. The server hands `body` to the waiting session as a `PUT /v1/message` request.
+4. The server hands `body` to the waiting session as a `PUT /v1/message` request. This works only when the session is connected to the instance that receives the request; otherwise the message is lost and the route still returns `204`.
 
 The frames are described in [../websocket-delivery/api.md](../websocket-delivery/api.md).

@@ -22,6 +22,6 @@ A sender that the spam check challenges can answer it here. A correct answer ret
 | `PUT /v1/challenge` | Basic | `{"type", "token", "captcha"}` | `200` | `400`, `401`, `403` verification failed, `429`, `503` no captcha provider configured |
 | `POST /v1/challenge/push` | Basic | none | `200` | `401`, `429`, `500` |
 
-`type` is `captcha` or `rateLimitPushChallenge`. Push challenges are a placeholder and not implemented; use `captcha`. Both routes use the `registration` limiter.
+`type` is `captcha` or `rateLimitPushChallenge`. Push challenges are a placeholder and not implemented; use `captcha`. The `captcha` field has the form `provider.sitekey.action.token`: the provider that the server is configured with (`hcaptcha` or `recaptcha`), its site key, the action `challenge`, and the provider's solution. With a configured provider, any other form returns `403`. Both routes use the `registration` limiter.
 
 Handlers are in `pkg/api/rest/handlers_challenge.go`.
