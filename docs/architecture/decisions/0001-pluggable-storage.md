@@ -1,10 +1,9 @@
 # ADR-0001: Pluggable storage
 
-> **Status: REFERENCE** · Last verified: 2026-10-09
+> **Status: REFERENCE** · Last verified: 2026-12-23
 > Decision record, corrected to the as-built backends.
 
 - **Status**: accepted
-- **Author**: go-signal team
 
 ## Context
 
@@ -12,18 +11,18 @@ The Java Signal-Server uses DynamoDB for persistent storage and Redis for cachin
 
 ## Decision
 
-Each domain package declares the store interface it needs, and `cmd/signald` selects the implementation from `storage.backend`. That interface is the seam between domain logic and storage.
+Each domain package declares the store interface it needs, and `cmd/signald` selects the implementation from `storage.backend`, except for [state that is always in memory](../overview.md#state-that-is-always-in-memory). That interface is the seam between domain logic and storage.
 
 | `storage.backend` | Implementation |
 |---|---|
-| `memory` (default) | `pkg/storage/memory`; tests and `make dev` |
-| `file` | `store.FileKVClient` with the domain `store_kv.go` implementations |
+| `memory` | `pkg/storage/memory`; not durable; tests and `make dev` |
+| `file` | `store.FileKVClient` with the domain `store_kv.go` implementations (accounts, keys, messages, profiles) and `pkg/storage/qrdb` stores on a `KVClient` adapter (everything else) |
 | `postgres` | `pkg/storage/postgres`; see [ADR-0005](0005-postgres-storage-schema.md) |
-| `qrdb` | `pkg/storage/qrdb` stores; startup wires an in-process fake KV store |
+| `qrdb` | `pkg/storage/qrdb` stores over an in-process fake KV store; not durable |
 
 `pkg/store.KVClient` is the key-value interface used by the `file` backend and the `store_kv.go` implementations. The `postgres` backend does not use it.
 
-DynamoDB is not implemented. An unknown or `dynamodb` value of `storage.backend` falls through to `memory`.
+DynamoDB is not implemented. An unknown or `dynamodb` value of `storage.backend` falls through to `memory`. The key is required and has no default: an empty value is a config error.
 
 ## Alternatives considered
 
@@ -33,11 +32,12 @@ DynamoDB is not implemented. An unknown or `dynamodb` value of `storage.backend`
 
 ## Consequences
 
-- A schema change must be applied to each backend that stores the affected domain. [../../storage/schema-postgres.md](../../storage/schema-postgres.md) and [../../storage/schema-qrdb.md](../../storage/schema-qrdb.md) track the schemas.
+- A schema change must be applied to each backend that stores the affected domain. [../../pluggable-storage/engineering.md](../../pluggable-storage/engineering.md) describes the schemas.
 - Contract tests for the backends are in `test/integration/storage/`.
+- The service binaries read the same key but support fewer backends; [../topology.md](../topology.md#persistent-storage) lists the durability of each.
 - Production mode (`mode: production`) accepts only `postgres` and `file`.
 
 ## References
 
 - [../overview.md](../overview.md#storage)
-- [../../storage/overview.md](../../storage/overview.md)
+- [../../pluggable-storage/architecture.md](../../pluggable-storage/architecture.md)

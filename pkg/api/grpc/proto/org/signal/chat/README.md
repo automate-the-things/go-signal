@@ -1,4 +1,6 @@
 #  Chat gRPC API 
+> This page is the error contract of the upstream Signal chat server. go-signal does not implement it. Its gRPC errors carry a status code and a message, without `ErrorInfo` details or the reasons below. For the go-signal rules, see [authentication](../../../../../../../docs/authentication/api.md#grpc-rules).
+
 Eventually, all chat protocol endpoints will be available via gRPC.
 
 Clients may provide headers for gRPC requests via [gRPC metadata](https://grpc.io/docs/guides/metadata/) which translates directly to HTTP/2 headers.
