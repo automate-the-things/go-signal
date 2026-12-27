@@ -1,0 +1,2 @@
+- security: Go 1.27.5 in `go.mod`, CI and every Dockerfile, `golang.org/x/net` v0.64.0 and `github.com/klauspost/compress` v1.20.2, which fix the standard-library and module vulnerabilities the Security Scanning and Trivy jobs report (#146)
+- ci: the code-review, auto-merge and actionlint files move to their current templates, and the Claude review, review-on-CI, CodeQL, failure-issue and PR-closed workflows are added (#146)

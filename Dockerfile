@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM golang:1.27.3-bookworm AS builder
+FROM golang:1.27.5-bookworm AS builder
 
 WORKDIR /app
 
